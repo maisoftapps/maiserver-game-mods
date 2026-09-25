@@ -1,0 +1,9 @@
+{
+  "name": "__Mod__",
+  "version_number": "0.1.0",
+  "website_url": "https://maiserver.com",
+  "description": "TODO: what it does for a server owner, in one line. Server only, players install nothing.",
+  "dependencies": [
+    "__LoaderPack__"
+  ]
+}

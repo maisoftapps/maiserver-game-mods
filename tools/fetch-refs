@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copy the game assemblies a game's mods compile against into refs/<game>/.
+#
+#   tools/fetch-refs valheim --from /path/to/valheim-server
+#
+# --from is a dedicated server install with the game's loader pack on it (for
+# Valheim, BepInExPack_Valheim). The files needed are listed in
+# games/<game>/refs.txt. They are never committed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+game="${1:?usage: tools/fetch-refs <game> --from <server install>}"
+[[ "${2:-}" == "--from" && -n "${3:-}" ]] || { echo "usage: tools/fetch-refs $game --from <server install>" >&2; exit 2; }
+src="${3%/}"
+list="games/$game/refs.txt"
+[[ -f "$list" ]] || { echo "no $list: is '$game' a game in this repo?" >&2; exit 2; }
+
+dest="refs/$game"
+mkdir -p "$dest"
+missing=0
+while IFS= read -r rel; do
+  [[ -z "$rel" || "$rel" == \#* ]] && continue
+  if [[ -f "$src/$rel" ]]; then
+    cp "$src/$rel" "$dest/"
+  else
+    echo "missing: $src/$rel" >&2
+    missing=$((missing + 1))
+  fi
+done < "$list"
+
+if (( missing > 0 )); then
+  echo "$missing file(s) missing. Is BepInEx installed on that server?" >&2
+  exit 1
+fi
+echo "refs/$game: $(ls "$dest" | wc -l | tr -d ' ') files"

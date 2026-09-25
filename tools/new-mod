@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Start a new mod from templates/mod/.
+#
+#   tools/new-mod valheim BetterRaids
+#
+# Creates games/<game>/<Name>/ with its project, a guarded plugin skeleton,
+# a test project and the package files, named and GUID'd by the house rules
+# (docs/contract.md, rule 8).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+game="${1:?usage: tools/new-mod <game> <Name>}"
+mod="${2:?usage: tools/new-mod <game> <Name>}"
+props="games/$game/Directory.Build.props"
+[[ -f "$props" ]] || { echo "no $props: add the game first (see CONTRIBUTING.md)" >&2; exit 2; }
+[[ "$mod" =~ ^[A-Z][A-Za-z0-9]+$ ]] || { echo "Name must be PascalCase letters and digits, like BetterRaids" >&2; exit 2; }
+dest="games/$game/$mod"
+[[ ! -e "$dest" ]] || { echo "$dest already exists" >&2; exit 2; }
+
+prop() { sed -nE "s#.*<$1>([^<]+)</$1>.*#\1#p" "$props" | head -1; }
+title=$(prop GameTitle); type=$(prop GameType); loader=$(prop LoaderPack)
+[[ -n "$title" && -n "$type" && -n "$loader" ]] || { echo "$props needs GameTitle, GameType and LoaderPack" >&2; exit 2; }
+lower=$(echo "$mod" | tr '[:upper:]' '[:lower:]')
+
+cp -R templates/mod "$dest"
+find "$dest" -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.json' -o -name '*.md' \) -print0 |
+  while IFS= read -r -d '' f; do
+    sed -i.bak -e "s/__GameType__/$type/g" -e "s/__GameTitle__/$title/g" -e "s/__LoaderPack__/$loader/g" \
+               -e "s/__Mod__/$mod/g" -e "s/__mod__/$lower/g" -e "s/__game__/$game/g" "$f"
+    rm -f "$f.bak"
+  done
+mv "$dest/__Mod__.csproj" "$dest/$mod.csproj"
+mv "$dest/tests/__Mod__.Tests.csproj" "$dest/tests/$mod.Tests.csproj"
+
+if grep -rq '__[A-Za-z]*__' "$dest"; then
+  echo "unreplaced placeholders:" >&2; grep -rn '__[A-Za-z]*__' "$dest" >&2; exit 1
+fi
+echo "created $dest (GUID com.maiserver.$game.$lower)"
+echo "next: read docs/contract.md, then edit $dest/src/Plugin.cs"

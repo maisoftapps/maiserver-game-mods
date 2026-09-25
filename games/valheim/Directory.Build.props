@@ -1,0 +1,28 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <Game>valheim</Game>
+    <!-- Read by tools/new-mod: the name players know, the C# namespace part, and
+         the loader pack every mod's manifest depends on (the version tested). -->
+    <GameTitle>Valheim</GameTitle>
+    <GameType>Valheim</GameType>
+    <LoaderPack>denikson-BepInExPack_Valheim-5.4.2350</LoaderPack>
+    <!-- Test projects are plain .NET and never see the game. -->
+    <IsGameMod Condition="!$(MSBuildProjectName.EndsWith('.Tests'))">true</IsGameMod>
+    <GameRefs Condition="'$(GameRefs)' == ''">$(VALHEIM_REFS)</GameRefs>
+    <GameRefs Condition="'$(GameRefs)' == ''">$(RepoRoot)refs/valheim/</GameRefs>
+    <GameRefProbe>assembly_valheim.dll</GameRefProbe>
+    <GameRefs Condition="!HasTrailingSlash('$(GameRefs)')">$(GameRefs)/</GameRefs>
+  </PropertyGroup>
+
+  <Import Project="$(RepoRoot)build/BepInExUnityMod.props" Condition="'$(IsGameMod)' == 'true'" />
+
+  <ItemGroup Condition="'$(IsGameMod)' != 'true'">
+    <Compile Include="$(RepoRoot)shared/MaiServer.Mods.Testing/**/*.cs" Link="Testing/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsGameMod)' == 'true'">
+    <GameReference Include="assembly_valheim;assembly_utils;UnityEngine;UnityEngine.CoreModule;BepInEx" />
+  </ItemGroup>
+</Project>

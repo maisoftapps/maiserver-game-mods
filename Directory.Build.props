@@ -1,0 +1,14 @@
+<Project>
+  <!-- Every project in the repo. Game directories import this and add their own. -->
+  <PropertyGroup>
+    <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Authors>maiServer</Authors>
+    <Company>maiServer</Company>
+    <Copyright>Copyright (c) 2026 maiServer</Copyright>
+  </PropertyGroup>
+</Project>

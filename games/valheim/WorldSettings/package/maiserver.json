@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "game": "valheim",
+  "configFile": "com.maiserver.valheim.worldsettings.cfg",
+  "serverOnly": true,
+  "liveReload": true,
+  "testedBuilds": ["l-1.0.15"],
+  "settings": {
+    "Building:NoBuildCost": { "label": "Free building" },
+    "Building:NoCraftCost": { "label": "Free crafting" },
+    "Rates:CarryWeightRate": { "label": "Carry weight (%)" },
+    "Death:DeathDeleteItems": { "label": "Destroy everything on death", "danger": "destructive" },
+    "Death:DeathDeleteUnequipped": { "label": "Destroy unequipped items on death", "danger": "destructive" },
+    "Death:DeathSkillsReset": { "label": "Reset skills on death", "danger": "destructive" },
+    "Portals:NoPortals": { "label": "Disable portals", "danger": "caution" },
+    "World:WorldLevel": { "label": "World level", "danger": "caution" },
+    "World:Fire": { "label": "Fire spreads", "danger": "caution" }
+  }
+}

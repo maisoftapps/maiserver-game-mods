@@ -1,0 +1,12 @@
+# Files a Valheim mod compiles against, as paths inside a dedicated server
+# install with BepInExPack_Valheim on it. tools/fetch-refs copies them into
+# refs/valheim/. They are never committed: they are not ours to redistribute.
+valheim_server_Data/Managed/assembly_valheim.dll
+valheim_server_Data/Managed/assembly_utils.dll
+valheim_server_Data/Managed/UnityEngine.dll
+valheim_server_Data/Managed/UnityEngine.CoreModule.dll
+valheim_server_Data/Managed/mscorlib.dll
+valheim_server_Data/Managed/System.dll
+valheim_server_Data/Managed/System.Core.dll
+valheim_server_Data/Managed/netstandard.dll
+BepInEx/core/BepInEx.dll

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "maiserver.json",
+  "description": "Optional sidecar shipped inside a mod package next to Thunderstore's manifest.json. Hosts that know it (maiServer) use it to install and present the mod; every other tool ignores it. See docs/contract.md.",
+  "type": "object",
+  "required": ["schema", "game", "configFile", "serverOnly", "liveReload"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1, "description": "Version of this format." },
+    "game": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$",
+      "description": "The game, as the repo's games/<game>/ directory names it."
+    },
+    "configFile": {
+      "type": "string",
+      "pattern": "^com\\.maiserver\\.[a-z0-9-]+\\.[a-z0-9-]+\\.cfg$",
+      "description": "The config file the mod writes, under BepInEx/config/. Always <BepInEx GUID>.cfg."
+    },
+    "serverOnly": {
+      "type": "boolean",
+      "description": "True when players install nothing. Every maiServer mod is (contract rule 1); the field exists so a host does not have to take that on trust."
+    },
+    "liveReload": {
+      "type": "boolean",
+      "description": "True when a change to the config file applies without a restart. A host then says 'applies now' and does not offer one."
+    },
+    "testedBuilds": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Game builds this release was tested on, as the game reports its own version. A host can warn when a server runs a build not listed."
+    },
+    "settings": {
+      "type": "object",
+      "description": "Optional presentation hints, keyed 'Section:Key' exactly as in the config file. Anything not listed is presented from the config file's own descriptions.",
+      "propertyNames": { "pattern": "^[^:]+:[^:]+$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "label": { "type": "string", "maxLength": 60, "description": "Short human name for the setting." },
+          "danger": {
+            "enum": ["caution", "destructive"],
+            "description": "caution: changes how the game plays in a way players will notice. destructive: can destroy players' items or progress."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "game": "__game__",
+  "configFile": "com.maiserver.__game__.__mod__.cfg",
+  "serverOnly": true,
+  "liveReload": true,
+  "testedBuilds": [],
+  "settings": {}
+}

@@ -1,0 +1,33 @@
+<Project>
+  <!--
+    A BepInEx 5 plugin for a Unity (Mono) game, compiled against the game's OWN
+    managed assemblies, base class library included. Nothing is downloaded: the
+    game's Managed folder is the SDK, so a build matches exactly what the game
+    runs, and a clean checkout builds offline once refs are fetched.
+
+    A game's Directory.Build.props sets GameRefs (the folder holding the DLLs)
+    and lists GameReference items by assembly name.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <!-- No .NET Framework targeting pack is installed or wanted: the game's own
+         mscorlib stands in for it. Without these, MSBuild refuses to start. -->
+    <BypassFrameworkInstallChecks>true</BypassFrameworkInstallChecks>
+    <FrameworkPathOverride>$(GameRefs)</FrameworkPathOverride>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The game's base class library, from its own Managed folder. -->
+    <GameReference Include="mscorlib;System;System.Core;netstandard" />
+    <!-- Shared code is compiled INTO each mod (contract rule 7): one DLL, nothing else to install. -->
+    <Compile Include="$(RepoRoot)shared/MaiServer.Mods.Common/**/*.cs" Link="Common/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

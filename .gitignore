@@ -1,0 +1,10 @@
+bin/
+obj/
+dist/
+# Game and loader assemblies are never committed: they are not ours to
+# redistribute. tools/fetch-refs puts them here; see README "Building".
+refs/
+*.user
+.vs/
+.idea/
+.DS_Store

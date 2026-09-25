@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Build one mod into a Thunderstore package: dist/<game>-<mod>-<version>.zip
+#
+#   tools/pack valheim WorldSettings
+#
+# Flat layout: the DLL at the zip root beside manifest.json, maiserver.json,
+# README.md, CHANGELOG.md and icon.png. Every mod manager, and maiServer's own
+# installer, lands that layout in BepInEx/plugins/<Team>-<Name>/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+game="${1:?usage: tools/pack <game> <Mod>}"
+mod="${2:?usage: tools/pack <game> <Mod>}"
+dir="games/$game/$mod"
+csproj="$dir/$mod.csproj"
+pkg="$dir/package"
+[[ -f "$csproj" ]] || { echo "no $csproj" >&2; exit 2; }
+
+fail() { echo "pack: $*" >&2; exit 1; }
+
+# One version, written in three places. They must agree.
+version=$(sed -nE 's#.*<Version>([^<]+)</Version>.*#\1#p' "$csproj")
+plugin=$(grep -rhoE 'const string Version = "[^"]+"' "$dir/src" | sed -E 's/.*"(.*)"/\1/')
+manifest=$(sed -nE 's/.*"version_number": *"([^"]+)".*/\1/p' "$pkg/manifest.json")
+[[ -n "$version" ]] || fail "$csproj has no <Version>"
+[[ "$plugin" == "$version" ]] || fail "Plugin.Version is '$plugin' but $csproj says '$version'"
+[[ "$manifest" == "$version" ]] || fail "manifest.json version_number is '$manifest' but $csproj says '$version'"
+grep -q "^## $version\$" "$pkg/CHANGELOG.md" || fail "CHANGELOG.md has no '## $version' entry"
+
+name=$(sed -nE 's/.*"name": *"([^"]+)".*/\1/p' "$pkg/manifest.json" | head -1)
+[[ "$name" =~ ^[A-Za-z0-9_]+$ ]] || fail "manifest name '$name' must be letters, digits and underscores"
+desc=$(sed -nE 's/.*"description": *"([^"]*)".*/\1/p' "$pkg/manifest.json")
+(( ${#desc} <= 250 )) || fail "manifest description is ${#desc} characters; Thunderstore allows 250"
+file "$pkg/icon.png" | grep -q 'PNG image data, 256 x 256' || fail "icon.png must be a 256x256 PNG"
+
+assembly=$(sed -nE 's#.*<AssemblyName>([^<]+)</AssemblyName>.*#\1#p' "$csproj")
+dotnet build "$csproj" -c Release --nologo -v quiet
+dll="$dir/bin/Release/$assembly.dll"
+[[ -f "$dll" ]] || fail "build produced no $dll"
+
+stage="dist/.stage/$game-$mod"
+rm -rf "$stage" && mkdir -p "$stage"
+cp "$pkg/manifest.json" "$pkg/README.md" "$pkg/CHANGELOG.md" "$pkg/icon.png" "$dll" "$stage/"
+[[ -f "$pkg/maiserver.json" ]] && cp "$pkg/maiserver.json" "$stage/"
+
+# Same inputs, same zip: fixed timestamps, no extra attributes.
+find "$stage" -exec touch -t 202601010000 {} +
+out="$game-$mod-$version.zip"
+rm -f "dist/$out"
+(cd "$stage" && zip -X -q -r "../../$out" .)
+rm -rf dist/.stage
+
+echo "dist/$out"
+unzip -l "dist/$out" | tail -n +4 | sed '$d' | sed '$d' | awk '{print "  " $4}'

@@ -1,0 +1,13 @@
+<Project>
+  <Target Name="MaiServerCheckRefs" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(GameRefs)$(GameRefProbe)')"
+           Text="Game assemblies not found in '$(GameRefs)'. Run tools/fetch-refs $(Game), or set GameRefs to a server's Managed folder (see README, Building)." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="@(GameReference)">
+      <HintPath>$(GameRefs)%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

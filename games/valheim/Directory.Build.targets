@@ -1,0 +1,3 @@
+<Project>
+  <Import Project="$(RepoRoot)build/BepInExUnityMod.targets" Condition="'$(IsGameMod)' == 'true'" />
+</Project>

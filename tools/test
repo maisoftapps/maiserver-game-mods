@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run every mod's tests. Offline: tests use no packages and never load the game.
+#   tools/test            every mod
+#   tools/test valheim    one game
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+failed=0
+while IFS= read -r proj; do
+  echo "== $proj"
+  dotnet run --project "$proj" || failed=$((failed + 1))
+done < <(find "games/${1:-}" -name '*.Tests.csproj' -not -path '*/obj/*' | sort)
+
+(( failed == 0 )) || { echo "$failed test project(s) failed" >&2; exit 1; }
