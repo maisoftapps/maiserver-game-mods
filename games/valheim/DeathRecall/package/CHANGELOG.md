@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1
+
+- Home picks the right bed: beds are noted when a player joins and when they
+  respawn, so a bed claimed after a respawn really is newer, and two beds
+  claimed at once make it ask rather than guess.
+- Lands beside a bed, at its spawn spot, as the game does; the world's start
+  2 m up, as the game does.
+- If the bed they last respawned at is gone, home is the world's start.
+- A lookup that fails says "try again" rather than sending anyone anywhere.
+- The cooldown is per trip, so a cry does not swallow a thumbs up.
+- Waits for the world to load rather than giving up; forgets the old world
+  when a player host loads another.
+
 ## 0.2.0
 
 - Home: thumbs up (HomeEmote) takes a player home to their spawn point, any

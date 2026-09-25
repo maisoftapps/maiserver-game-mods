@@ -75,7 +75,7 @@ namespace MaiServer.Valheim.DeathRecall
         public long WorldTicks { get; }
     }
 
-    /// <summary>A bed a player has claimed.</summary>
+    /// <summary>A bed a player has claimed. Position is where the game respawns them: beside it, on the floor.</summary>
     internal sealed class BedSpot
     {
         public BedSpot(string id, Vec3 position)
@@ -89,13 +89,14 @@ namespace MaiServer.Valheim.DeathRecall
     }
 
     /// <summary>
-    /// What the world holds, looked up only when a player asks for a trip: finding
-    /// tombstones and beds means looking through every object in the world.
+    /// What the world holds, looked up only when it matters: finding tombstones and
+    /// beds means looking through every object in the world. Null means the lookup
+    /// failed, which is not the same as "none".
     /// </summary>
     internal interface IWorldLookup
     {
-        IReadOnlyList<DeathSpot> TombstonesOf(long playerId);
-        IReadOnlyList<BedSpot> BedsOf(long playerId);
+        IReadOnlyList<DeathSpot>? TombstonesOf(long playerId);
+        IReadOnlyList<BedSpot>? BedsOf(long playerId);
         /// <summary>Where new players start: the sacrificial stones. Null if the world has none.</summary>
         Vec3? WorldStart { get; }
     }
@@ -179,8 +180,10 @@ namespace MaiServer.Valheim.DeathRecall
         /// into a slope never puts the player's feet under the surface.
         /// </summary>
         public const float LandAbove = 0.5f;
-        /// <summary>Beds are furniture: land on top of one rather than inside it.</summary>
-        public const float LandAboveBed = 1f;
+        /// <summary>Game.FindSpawnPoint puts a player at the world's start this far above its marker.</summary>
+        public const float LandAboveStart = 2f;
+        /// <summary>A respawn within this of a bed's spawn spot was at that bed.</summary>
+        public const float AtBedWithin = 3f;
         /// <summary>
         /// A lookup walks every object in the world. A player spamming the emote
         /// gets one every few seconds, not twenty a second.
@@ -202,17 +205,21 @@ namespace MaiServer.Valheim.DeathRecall
             public bool HasDeath;
             // Tombstones a trip was used for, when OncePerDeath is on.
             public readonly HashSet<string> Used = new HashSet<string>(StringComparer.Ordinal);
-            // Where the game last respawned them after a death: exactly their spawn point then.
+            // Where the game last respawned them after a death: exactly their spawn point
+            // then, and the bed it was at, if any ("" for none).
             public bool HasRespawn;
             public Vec3 RespawnAt;
             public TimeSpan RespawnSeen;
+            public string RespawnBed = "";
             // Beds this player owned the last time we looked, and when each first appeared
-            // (null: already there the first time we looked, so when is unknown).
+            // (null: already there the first time we looked, so when is unknown). Looked
+            // at when they join, when they respawn, and on a trip home, so a bed that
+            // appears later really was claimed later.
             public bool BedsKnown;
             public readonly Dictionary<string, TimeSpan?> BedSeen = new Dictionary<string, TimeSpan?>(StringComparer.Ordinal);
-            // Throttle for the world lookup.
-            public bool HasLookedUp;
-            public TimeSpan LastLookup;
+            // Throttle for the world lookup, per trip kind.
+            public TimeSpan? LastTombLookup;
+            public TimeSpan? LastHomeLookup;
             // A trip on its way.
             public bool Pending;
             public TripKind PendingKind;
@@ -230,11 +237,15 @@ namespace MaiServer.Valheim.DeathRecall
             var actions = new List<RecallAction>();
             foreach (var p in players)
             {
+                var tracksHome = rules.Enabled && rules.HomeTrigger.Length > 0;
                 if (!_players.TryGetValue(p.PlayerId, out var st))
                 {
                     // First sight: take the emote counter and the dead flag as they
-                    // stand, so nothing from before this mod was watching triggers.
-                    _players[p.PlayerId] = new State { Body = p.Body, EmoteBaseline = p.EmoteId, WasDead = p.Dead };
+                    // stand, so nothing from before this mod was watching triggers,
+                    // and the beds they own now as the baseline for "claimed since".
+                    st = new State { Body = p.Body, EmoteBaseline = p.EmoteId, WasDead = p.Dead, HasDeath = p.Dead };
+                    _players[p.PlayerId] = st;
+                    if (tracksHome) Baseline(st, world.BedsOf(p.PlayerId), null);
                     continue;
                 }
 
@@ -249,6 +260,16 @@ namespace MaiServer.Valheim.DeathRecall
                         st.HasRespawn = true;
                         st.RespawnAt = p.Position;
                         st.RespawnSeen = now;
+                        st.RespawnBed = "";
+                        // Every bed they own now was claimed before this respawn, so none
+                        // of them can outrank it; and which one they respawned at, if any.
+                        if (tracksHome)
+                        {
+                            var beds = world.BedsOf(p.PlayerId);
+                            Baseline(st, beds, now);
+                            foreach (var b in beds ?? (IReadOnlyList<BedSpot>)Array.Empty<BedSpot>())
+                                if (b.Position.DistanceTo(p.Position) <= AtBedWithin) st.RespawnBed = b.Id;
+                        }
                     }
                     st.Body = p.Body;
                     st.EmoteBaseline = p.EmoteId;
@@ -300,13 +321,34 @@ namespace MaiServer.Valheim.DeathRecall
                     actions.Add(RecallAction.Tell(p.PlayerId, rules.BlockedBecause));
                     continue;
                 }
-                if (st.HasLookedUp && now - st.LastLookup < LookupCooldown) continue;
-                st.HasLookedUp = true;
-                st.LastLookup = now;
+                var last = toTombstone ? st.LastTombLookup : st.LastHomeLookup;
+                if (last.HasValue && now - last.Value < LookupCooldown) continue;
+                if (toTombstone) st.LastTombLookup = now;
+                else st.LastHomeLookup = now;
 
                 actions.AddRange(toTombstone ? ToTombstone(p, st, rules, now, world) : Home(p, st, now, world));
             }
             return actions;
+        }
+
+        private const string TryAgain = "Could not look that up just now. Try again in a moment.";
+
+        /// <summary>
+        /// Brings the bed record up to date. Beds not seen before are stamped `seenAt`
+        /// (null: when unknown). A failed lookup changes nothing.
+        /// </summary>
+        private static void Baseline(State st, IReadOnlyList<BedSpot>? beds, TimeSpan? seenAt)
+        {
+            if (beds == null) return;
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var b in beds)
+            {
+                present.Add(b.Id);
+                if (!st.BedSeen.ContainsKey(b.Id)) st.BedSeen[b.Id] = st.BedsKnown ? seenAt : null;
+            }
+            foreach (var gone in new List<string>(st.BedSeen.Keys))
+                if (!present.Contains(gone)) st.BedSeen.Remove(gone);
+            st.BedsKnown = true;
         }
 
         private static bool Is(string emote, string trigger) =>
@@ -350,6 +392,7 @@ namespace MaiServer.Valheim.DeathRecall
         private static IEnumerable<RecallAction> ToTombstone(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
             var mine = world.TombstonesOf(p.PlayerId);
+            if (mine == null) return new[] { RecallAction.Tell(p.PlayerId, TryAgain) };
             var tomb = PickTombstone(mine, st.Used, rules.OncePerDeath);
             if (tomb == null)
             {
@@ -375,51 +418,49 @@ namespace MaiServer.Valheim.DeathRecall
         private static IEnumerable<RecallAction> Home(PlayerSnapshot p, State st, TimeSpan now, IWorldLookup world)
         {
             var beds = world.BedsOf(p.PlayerId);
-            var present = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var b in beds)
-            {
-                present.Add(b.Id);
-                if (!st.BedSeen.ContainsKey(b.Id)) st.BedSeen[b.Id] = st.BedsKnown ? now : (TimeSpan?)null;
-            }
-            foreach (var gone in new List<string>(st.BedSeen.Keys))
-                if (!present.Contains(gone)) st.BedSeen.Remove(gone);
-            st.BedsKnown = true;
+            if (beds == null) return new[] { RecallAction.Tell(p.PlayerId, TryAgain) };
+            Baseline(st, beds, now);
 
+            // The newest bed claimed since we started looking, unless two turned up at
+            // once: then which one is the spawn is anyone's guess.
             BedSpot? newestBed = null;
             var newestBedAt = TimeSpan.MinValue;
+            var tied = false;
             foreach (var b in beds)
             {
                 var seen = st.BedSeen[b.Id];
-                if (seen.HasValue && seen.Value > newestBedAt)
-                {
-                    newestBed = b;
-                    newestBedAt = seen.Value;
-                }
+                if (!seen.HasValue) continue;
+                if (seen.Value > newestBedAt) { newestBed = b; newestBedAt = seen.Value; tied = false; }
+                else if (seen.Value == newestBedAt) tied = true;
             }
+            var respawnIsNewer = st.HasRespawn && (newestBed == null || st.RespawnSeen >= newestBedAt);
 
             Vec3 target;
             string where;
-            if (st.HasRespawn && (newestBed == null || st.RespawnSeen >= newestBedAt))
+            if (respawnIsNewer && (st.RespawnBed.Length == 0 || st.BedSeen.ContainsKey(st.RespawnBed)))
             {
                 target = st.RespawnAt.Up(LandAbove);
                 where = "where they last respawned";
             }
-            else if (newestBed != null)
+            else if (respawnIsNewer)
             {
-                target = newestBed.Position.Up(LandAboveBed);
+                // They respawned at a bed that is gone. The game forgets a spawn point
+                // whose bed is gone (Game.FindBedNearby) and uses the world's start.
+                return Start(p, st, now, world);
+            }
+            else if (newestBed != null && !tied)
+            {
+                target = newestBed.Position.Up(LandAbove);
                 where = "their bed";
             }
-            else if (beds.Count == 1)
+            else if (newestBed == null && beds.Count == 1)
             {
-                target = beds[0].Position.Up(LandAboveBed);
+                target = beds[0].Position.Up(LandAbove);
                 where = "their bed";
             }
             else if (beds.Count == 0)
             {
-                if (world.WorldStart is not Vec3 start)
-                    return new[] { RecallAction.Tell(p.PlayerId, "Could not find this world's starting point.") };
-                target = start.Up(LandAboveBed);
-                where = "the world's starting point";
+                return Start(p, st, now, world);
             }
             else
             {
@@ -429,6 +470,15 @@ namespace MaiServer.Valheim.DeathRecall
 
             return Send(p, st, now, TripKind.Home, target, "",
                 "Taking you home.", $"sending {p.Name} home to {where}, {target}");
+        }
+
+        private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, TimeSpan now, IWorldLookup world)
+        {
+            if (world.WorldStart is not Vec3 start)
+                return new[] { RecallAction.Tell(p.PlayerId, "Could not find this world's starting point.") };
+            var target = start.Up(LandAboveStart);
+            return Send(p, st, now, TripKind.Home, target, "",
+                "Taking you home.", $"sending {p.Name} home to the world's starting point, {target}");
         }
     }
 }

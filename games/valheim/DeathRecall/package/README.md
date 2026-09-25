@@ -42,8 +42,13 @@ the server is running.
 - **Home** is your spawn point, which only your own game knows, so the server
   goes by what it can see: where the game last put you after a death, or the
   bed you claimed most recently, or your only bed, or the world's start if you
-  have none. With beds in several places and nothing to go on, it asks you to
-  respawn once. Some of this is remembered only until the server restarts.
+  have none (or if the bed you last respawned at is gone, as in the game). You
+  land beside the bed, where the game respawns you. With beds in several
+  places and nothing to go on, it asks you to respawn once. Switching back to
+  a bed you already own is invisible to the server until your next death.
+  Some of this is remembered only until the server restarts.
+- **Thumbs up is a common emote.** Once this is on, it takes players home.
+  Tell your players, or pick a different HomeEmote.
 - A trip only counts once the player arrives. The game refuses a teleport for
   two seconds after spawning or using a portal; if that happens, they are told
   to try again.
@@ -51,7 +56,7 @@ the server is running.
 The server log says what happened:
 
 ```
-[maiServer.DeathRecall] ready 0.2.0 on Valheim l-1.0.15
+[maiServer.DeathRecall] ready 0.2.1 on Valheim l-1.0.15
 [maiServer.DeathRecall] Ann died at 1204, -388
 [maiServer.DeathRecall] sending Ann back to their tombstone, 1204, -388
 [maiServer.DeathRecall] applied: Ann is back at their tombstone, 1204, -388

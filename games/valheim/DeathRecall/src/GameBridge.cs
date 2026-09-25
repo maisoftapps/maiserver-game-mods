@@ -21,8 +21,8 @@ namespace MaiServer.Valheim.DeathRecall
     ///   teleports a character another machine owns. A distant teleport waits for
     ///   the area to load and then holds the player at EXACTLY the position given:
     ///   ZoneSystem.FindFloor only confirms there is a floor below, and its height
-    ///   is discarded. So the target must be on the ground already (Recall keeps
-    ///   following the dead body until it settles). It silently refuses for two
+    ///   is discarded. So the target must be on the ground already: a tombstone or a
+    ///   spawn spot, both already at rest. It silently refuses for two
     ///   seconds after a spawn or a portal (m_teleportCooldown), which is why
     ///   Recall only counts a trip once the player arrives. It does NOT check the
     ///   player's inventory, and the server never sees inventories, so the portal
@@ -37,9 +37,11 @@ namespace MaiServer.Valheim.DeathRecall
     ///   SetOwner) writes s_owner; claiming another does not clear the first. The
     ///   spawn point itself (PlayerProfile.SetCustomSpawnPoint) never leaves the
     ///   player's machine, which is why Recall infers home from evidence.
+    /// - A player respawns at Bed.GetSpawnPoint(), the bed's m_spawnPoint child,
+    ///   beside it on the floor: that is where a trip home to a bed lands too.
     /// - The world's start is ZoneSystem.GetLocationIcon(Game.m_StartLocation),
-    ///   which a server answers from its placed location instances, exactly as
-    ///   Game.FindSpawnPoint uses it.
+    ///   which a server answers from its placed location instances; the game
+    ///   spawns a player 2 m above it (Game.FindSpawnPoint).
     /// </summary>
     internal static class GameBridge
     {
@@ -49,6 +51,9 @@ namespace MaiServer.Valheim.DeathRecall
         private static GlobalKeys _noBossPortals;
         private static GlobalKeys _activeBosses;
 
+        // Every object the server holds (ZDOMan loads the whole world), for Scan.
+        private static FieldInfo _allZdos = null!;
+
         /// <summary>
         /// Contract rule 3: find everything at startup, so a game update that renames
         /// something disables the mod at boot, with the name in the log, and never
@@ -56,8 +61,6 @@ namespace MaiServer.Valheim.DeathRecall
         /// enum cannot shift them); the ZDOVars hashes and ZNetPeer.m_characterID by
         /// touching them here, which resolves them now rather than on the first tick.
         /// </summary>
-        private static FieldInfo _allZdos = null!;
-
         public static void Bind()
         {
             _allZdos = typeof(ZDOMan).GetField("m_objectsByID", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -90,6 +93,9 @@ namespace MaiServer.Valheim.DeathRecall
         /// <summary>True on a server (dedicated, or a player hosting) with a world loaded.</summary>
         public static bool ServerReady =>
             ZNet.instance != null && ZNet.instance.IsServer() && ZDOMan.instance != null && ZoneSystem.instance != null;
+
+        /// <summary>The loaded world, to notice a player host switching worlds.</summary>
+        public static object? CurrentWorld => ZNet.World;
 
         /// <summary>The emote names this game build has, lower-cased.</summary>
         public static HashSet<string> EmoteNames()
@@ -127,7 +133,8 @@ namespace MaiServer.Valheim.DeathRecall
         }
 
         private static int _tombstoneHash;
-        private static HashSet<int> _bedHashes = new HashSet<int>();
+        // Bed prefab hash -> where its spawn point sits, in the bed's own space.
+        private static Dictionary<int, Vector3> _beds = new Dictionary<int, Vector3>();
 
         /// <summary>
         /// The prefabs a lookup looks for, read from the game's own prefab list once
@@ -135,21 +142,28 @@ namespace MaiServer.Valheim.DeathRecall
         /// m_tombstone, and every prefab with a Bed component. Utils.GetPrefabName is
         /// what ZNetView hashes, so a renamed clone still matches.
         /// </summary>
-        public static void PrepareWorld()
+        /// <returns>False when the world is not loaded yet: try again next tick.</returns>
+        public static bool PrepareWorld()
         {
-            var scene = ZNetScene.instance ?? throw new InvalidOperationException("no ZNetScene yet");
+            var scene = ZNetScene.instance;
+            if (scene == null) return false;
             var player = scene.GetPrefab("Player") ?? throw new MissingMemberException("no Player prefab in this game build");
             var tomb = player.GetComponent<Player>()?.m_tombstone
                 ?? throw new MissingFieldException("the Player prefab has no m_tombstone in this game build");
             _tombstoneHash = Utils.GetPrefabName(tomb).GetStableHashCode();
-            _bedHashes = new HashSet<int>();
+            _beds = new Dictionary<int, Vector3>();
             foreach (var prefab in scene.m_prefabs)
-                if (prefab != null && prefab.GetComponent<Bed>() != null)
-                    _bedHashes.Add(Utils.GetPrefabName(prefab).GetStableHashCode());
-            if (_bedHashes.Count == 0) throw new MissingMemberException("no bed prefabs in this game build");
+            {
+                var bed = prefab != null ? prefab.GetComponent<Bed>() : null;
+                if (bed == null) continue;
+                var offset = bed.m_spawnPoint != null ? prefab!.transform.InverseTransformPoint(bed.m_spawnPoint.position) : Vector3.zero;
+                _beds[Utils.GetPrefabName(prefab!).GetStableHashCode()] = offset;
+            }
+            if (_beds.Count == 0) throw new MissingMemberException("no bed prefabs in this game build");
+            return true;
         }
 
-        public static int BedKinds => _bedHashes.Count;
+        public static int BedKinds => _beds.Count;
 
         /// <summary>
         /// Every tombstone and claimed bed in the world, by owner, in one pass over
@@ -164,10 +178,12 @@ namespace MaiServer.Valheim.DeathRecall
             {
                 var prefab = zdo.GetPrefab();
                 var isTomb = prefab == _tombstoneHash;
-                if (!isTomb && !_bedHashes.Contains(prefab)) continue;
+                Vector3 spawnOffset = default;
+                if (!isTomb && !_beds.TryGetValue(prefab, out spawnOffset)) continue;
                 var owner = zdo.GetLong(ZDOVars.s_owner);
                 if (owner == 0) continue;
                 var pos = zdo.GetPosition();
+                if (!isTomb) pos += zdo.GetRotation() * spawnOffset;  // as Bed.GetSpawnPoint()
                 var at = new Vec3(pos.x, pos.y, pos.z);
                 if (isTomb)
                 {

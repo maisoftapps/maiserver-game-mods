@@ -134,9 +134,13 @@ return Check.Run(
 
     ("thumbs up after a respawn goes to where the game respawned them", () =>
     {
-        var r = Died();                                        // respawned at `home`
-        world.Beds.Add(new BedSpot("bedA", new Vec3(5, 30, 5)));
+        world.Reset();
+        world.Beds.Add(new BedSpot("bedA", new Vec3(1, 30, 1)));
         world.Beds.Add(new BedSpot("bedB", new Vec3(700, 30, 700)));
+        var r = new Recall();
+        Tick(r, Snap(pos: bag), 0);
+        Tick(r, Snap(dead: true, pos: bag), 1);
+        Tick(r, Snap(body: "b2", pos: home), 1.1);             // the game respawns her at bedA
         var tp = TeleportIn(Thumbs(r, 1, 2));
         Check.Equal(0f, tp.To.X);
         Check.That(tp.Text.Contains("where they last respawned"));
@@ -150,7 +154,7 @@ return Check.Run(
         Tick(r, Snap(pos: bag), 0);
         var tp = TeleportIn(Tick(r, Snap(emoteId: 1, emote: "thumbsup", pos: bag), 1));
         Check.Equal(5f, tp.To.X);
-        Check.Equal(30f + Recall.LandAboveBed, tp.To.Y);
+        Check.Equal(30f + Recall.LandAbove, tp.To.Y);        // the bed's spawn spot, as the game respawns
     }),
 
     ("thumbs up with no bed goes to the world's start", () =>
@@ -161,6 +165,7 @@ return Check.Run(
         Tick(r, Snap(pos: bag), 0);
         var tp = TeleportIn(Tick(r, Snap(emoteId: 1, emote: "thumbsup", pos: bag), 1));
         Check.Equal(10f, tp.To.X);
+        Check.Equal(32f + Recall.LandAboveStart, tp.To.Y);
         Check.That(tp.Text.Contains("the world's starting point"));
     }),
 
@@ -199,6 +204,77 @@ return Check.Run(
         Tick(r, Snap(body: "b3", pos: new Vec3(702, 30, 701)), 4.2); // the game respawns her at bedB
         var tp = TeleportIn(Thumbs(r, 1, 5, body: "b3"));
         Check.Equal(702f, tp.To.X);
+    }),
+
+    ("respawned at bed A, then claims bed B: home is B (the review's probe A)", () =>
+    {
+        world.Reset();
+        world.Beds.Add(new BedSpot("bedA", new Vec3(1, 30, 1)));
+        var r = new Recall();
+        Tick(r, Snap(pos: bag), 0);                            // server just restarted; she joins
+        Tick(r, Snap(dead: true, pos: bag), 1);
+        Tick(r, Snap(body: "b2", pos: home), 1.1);             // respawns at A
+        world.Beds.Add(new BedSpot("bedB", new Vec3(700, 30, 700))); // claims B at a new base
+        Check.Equal(700f, TeleportIn(Thumbs(r, 1, 2)).To.X);  // her very first thumbs up
+    }),
+
+    ("claims B, then C, then dies and respawns at C: home is C (the review's probe B)", () =>
+    {
+        world.Reset();
+        world.Beds.Add(new BedSpot("bedA", new Vec3(1, 30, 1)));
+        var r = new Recall();
+        Tick(r, Snap(pos: bag), 0);
+        world.Beds.Add(new BedSpot("bedB", new Vec3(700, 30, 700)));
+        world.Beds.Add(new BedSpot("bedC", new Vec3(-700, 30, -700)));
+        Tick(r, Snap(dead: true, pos: bag), 1);
+        Tick(r, Snap(body: "b2", pos: new Vec3(-700, 30, -700)), 1.1); // the game respawns her at C
+        Check.Equal(-700f, TeleportIn(Thumbs(r, 1, 2)).To.X);
+    }),
+
+    ("two beds claimed since the last look: asks rather than guess", () =>
+    {
+        world.Reset();
+        var r = new Recall();
+        Tick(r, Snap(pos: bag), 0);
+        world.Beds.Add(new BedSpot("bedB", new Vec3(700, 30, 700)));
+        world.Beds.Add(new BedSpot("bedC", new Vec3(-700, 30, -700)));
+        Check.That(Thumbs(r, 1, 1, body: "b1").Single().Text.StartsWith("You have claimed beds in more than one place"));
+    }),
+
+    ("the bed they respawned at is gone: home is the world's start, as in the game", () =>
+    {
+        world.Reset();
+        world.Start = new Vec3(10, 32, -8);
+        world.Beds.Add(new BedSpot("bedA", new Vec3(1, 30, 1)));
+        var r = new Recall();
+        Tick(r, Snap(pos: bag), 0);
+        Tick(r, Snap(dead: true, pos: bag), 1);
+        Tick(r, Snap(body: "b2", pos: home), 1.1);             // respawned at A
+        world.Beds.Clear();                                    // A is broken
+        Check.Equal(10f, TeleportIn(Thumbs(r, 1, 2)).To.X);
+    }),
+
+    ("a failed lookup says try again, and does not lose track of beds", () =>
+    {
+        world.Reset();
+        world.Beds.Add(new BedSpot("bedA", new Vec3(1, 30, 1)));
+        var r = new Recall();
+        Tick(r, Snap(pos: bag), 0);
+        Tick(r, Snap(dead: true, pos: bag), 1);
+        Tick(r, Snap(body: "b2", pos: home), 1.1);
+        world.Fail = true;
+        Check.That(Thumbs(r, 1, 2).Single().Text.StartsWith("Could not look that up"));
+        Check.That(Cry(r, 2, 2.01).Single().Text.StartsWith("Could not look that up"));
+        world.Fail = false;
+        Check.Equal(0f, TeleportIn(Thumbs(r, 3, 3)).To.X);    // still the respawn, not a "new" bed A
+    }),
+
+    ("the cooldown is per trip: a cry that found nothing does not swallow a thumbs up", () =>
+    {
+        var r = Died();
+        world.Tombs.Clear();
+        Cry(r, 1, 2);
+        Check.That(Thumbs(r, 2, 2.01).Any(a => a.Kind == RecallActionKind.Teleport));
     }),
 
     ("a reconnect is not a respawn", () =>
@@ -347,6 +423,15 @@ return Check.Run(
         Check.Equal(0, Tick(new Recall(), Snap(emoteId: 7, emote: "cry"), 0).Count);
     }),
 
+    ("a player first seen already dead counts as a death", () =>
+    {
+        world.Reset();
+        var r = new Recall();
+        Tick(r, Snap(dead: true, pos: bag), 0);
+        Tick(r, Snap(body: "b2", pos: home), 0.2);
+        Check.That(Cry(r, 1, 1).Single().Text.StartsWith("No tombstone"));
+    }),
+
     ("a body first seen already dead is recorded quietly, once", () =>
     {
         world.Reset();
@@ -376,6 +461,8 @@ sealed class FakeWorld : IWorldLookup
     public List<BedSpot> Beds { get; } = new List<BedSpot>();
     public Vec3? Start { get; set; }
     public int Scans { get; set; }
+    /// <summary>The next lookups fail, as a real scan can.</summary>
+    public bool Fail { get; set; }
 
     public void Reset()
     {
@@ -383,17 +470,20 @@ sealed class FakeWorld : IWorldLookup
         Beds.Clear();
         Start = null;
         Scans = 0;
+        Fail = false;
     }
 
-    public IReadOnlyList<DeathSpot> TombstonesOf(long playerId)
+    public IReadOnlyList<DeathSpot>? TombstonesOf(long playerId)
     {
         Scans++;
+        if (Fail) return null;
         return playerId == 42 ? Tombs.ToList() : new List<DeathSpot>();
     }
 
-    public IReadOnlyList<BedSpot> BedsOf(long playerId)
+    public IReadOnlyList<BedSpot>? BedsOf(long playerId)
     {
         Scans++;
+        if (Fail) return null;
         return playerId == 42 ? Beds.ToList() : new List<BedSpot>();
     }
 

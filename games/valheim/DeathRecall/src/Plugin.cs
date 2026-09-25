@@ -30,7 +30,7 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -45,7 +45,8 @@ namespace MaiServer.Valheim.DeathRecall
         private ModLog _log = null!;
         private Guard _guard = null!;
         private LiveConfig? _live;
-        private readonly Recall _recall = new();
+        private Recall _recall = new();
+        private object? _world;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private float _nextWatch;
 
@@ -80,7 +81,7 @@ namespace MaiServer.Valheim.DeathRecall
             _oncePerDeath = Config.Bind("General", "OncePerDeath", false,
                 "On: one trip back per tombstone. Off: as many trips as they like while it is there.");
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
-                "On: going back follows the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
+                "On: both trips follow the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 
             _live = new LiveConfig(Config, _log);
             // Say what is now in force, so a change made while running can be
@@ -129,6 +130,16 @@ namespace MaiServer.Valheim.DeathRecall
         {
             if (!GameBridge.ServerReady) return;
 
+            // A player hosting can load another world without restarting the game:
+            // what this mod remembered about the last one means nothing in this one.
+            var world = GameBridge.CurrentWorld;
+            if (!ReferenceEquals(world, _world))
+            {
+                _world = world;
+                _recall = new Recall();
+                _worldReady = false;
+            }
+
             // The prefab list exists only once a world is loaded: resolve what a
             // lookup needs on the first tick there is one, and step aside at once if
             // the game no longer has it (never a warning per player per cry).
@@ -136,7 +147,7 @@ namespace MaiServer.Valheim.DeathRecall
             {
                 try
                 {
-                    GameBridge.PrepareWorld();
+                    if (!GameBridge.PrepareWorld()) return; // not loaded yet: next tick
                     _worldReady = true;
                     _log.Info($"world ready: {GameBridge.BedKinds} kinds of bed");
                 }
@@ -194,6 +205,7 @@ namespace MaiServer.Valheim.DeathRecall
         {
             private static readonly IReadOnlyList<DeathSpot> NoTombstones = Array.Empty<DeathSpot>();
             private static readonly IReadOnlyList<BedSpot> NoBeds = Array.Empty<BedSpot>();
+            private bool _failed;
 
             private readonly Plugin _plugin;
             private Dictionary<long, List<DeathSpot>>? _tombstones;
@@ -201,11 +213,12 @@ namespace MaiServer.Valheim.DeathRecall
 
             public WorldLookup(Plugin plugin) => _plugin = plugin;
 
-            public IReadOnlyList<DeathSpot> TombstonesOf(long playerId) =>
-                Scan() && _tombstones!.TryGetValue(playerId, out var t) ? t : NoTombstones;
+            // Null when the lookup failed: "could not look", never "there are none".
+            public IReadOnlyList<DeathSpot>? TombstonesOf(long playerId) =>
+                !Scan() ? null : _tombstones!.TryGetValue(playerId, out var t) ? t : NoTombstones;
 
-            public IReadOnlyList<BedSpot> BedsOf(long playerId) =>
-                Scan() && _beds!.TryGetValue(playerId, out var b) ? b : NoBeds;
+            public IReadOnlyList<BedSpot>? BedsOf(long playerId) =>
+                !Scan() ? null : _beds!.TryGetValue(playerId, out var b) ? b : NoBeds;
 
             public Vec3? WorldStart
             {
@@ -218,6 +231,7 @@ namespace MaiServer.Valheim.DeathRecall
 
             private bool Scan()
             {
+                if (_failed) return false;
                 if (_tombstones != null) return true;
                 try
                 {
@@ -235,8 +249,7 @@ namespace MaiServer.Valheim.DeathRecall
                 catch (Exception e)
                 {
                     _plugin._log.Warn($"world lookup failed: {e.GetType().Name}: {e.Message}");
-                    _tombstones = new Dictionary<long, List<DeathSpot>>();
-                    _beds = new Dictionary<long, List<BedSpot>>();
+                    _failed = true;
                     return false;
                 }
             }
