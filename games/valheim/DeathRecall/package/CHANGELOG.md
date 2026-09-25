@@ -4,7 +4,9 @@
 
 - The way back works from anywhere, not only from outside your home ground:
   a trip home from across your own base is remembered too, so the home emote
-  toggles between home and where you were.
+  toggles between home and where you were. It lasts 15 minutes, is taken
+  only from nearer home than the spot it goes to (standing at that spot, the
+  emote means home), and a trip to a tombstone replaces it.
 - At your spawn point with nowhere to go back to, the home emote says
   "You're already home." instead of taking you where you stand.
 - Tested on Valheim l-1.0.16.

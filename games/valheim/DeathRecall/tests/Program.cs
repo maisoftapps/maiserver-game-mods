@@ -332,7 +332,7 @@ return Check.Run(
     ("the trip home says the same emote brings them back", () =>
     {
         var tell = Thumbs(Died(), 1, 2).Single(a => a.Kind == RecallActionKind.Tell);
-        Check.That(tell.Text.Contains("come back"), tell.Text);
+        Check.Equal("Taking you home. Use the same emote here within 15 minutes to go back.", tell.Text);
     }),
 
     ("thumbs up at home after a trip home goes back to where they set off from", () =>
@@ -393,7 +393,7 @@ return Check.Run(
         var r = Died();
         var acrossTheBase = new Vec3(31, 30, -59);
         var acts = ThumbsAt(r, 1, acrossTheBase, 2);
-        Check.That(acts.Single(a => a.Kind == RecallActionKind.Tell).Text.Contains("come back"), "promised");
+        Check.That(acts.Single(a => a.Kind == RecallActionKind.Tell).Text.Contains("to go back"), "promised");
         Arrive(r, 1, home.Up(Recall.LandAbove), 2.02);
         var tp = TeleportIn(ThumbsAt(r, 2, home, 3));
         Check.Equal(31f, tp.To.X);
@@ -407,7 +407,7 @@ return Check.Run(
     {
         var r = Died();
         var steps = new Vec3(12, 30, 0);
-        Check.That(ThumbsAt(r, 1, steps, 2).Single(a => a.Kind == RecallActionKind.Tell).Text.Contains("come back"), "promised");
+        Check.That(ThumbsAt(r, 1, steps, 2).Single(a => a.Kind == RecallActionKind.Tell).Text.Contains("to go back"), "promised");
         Arrive(r, 1, home.Up(Recall.LandAbove), 2.02);
         Check.Equal(12f, TeleportIn(ThumbsAt(r, 2, home, 3)).To.X);
         var at = Died();
@@ -416,15 +416,51 @@ return Check.Run(
         Check.That(!acts.Any(a => a.Kind == RecallActionKind.Teleport), "no trip");
     }),
 
-    ("a trip home refused beside the bed is no journey: no way back", () =>
+    ("standing at (or near) the spot the way back goes to, the emote means home, never a trip onto your feet", () =>
     {
+        // The review's case: home from inside the base, then walk (or cry) back there.
         var r = Died();
-        var besideTheBed = new Vec3(4, 30, 4);
-        ThumbsAt(r, 1, besideTheBed, 2);
-        Tick(r, Snap(body: "b2", emoteId: 1, pos: besideTheBed), 2.02);   // never moved, yet "arrived"
-        NotBack(ThumbsAt(r, 2, besideTheBed, 3));
+        var spot = new Vec3(31, 30, -59);
+        ThumbsAt(r, 1, spot, 2);
+        Arrive(r, 1, home.Up(Recall.LandAbove), 2.02);
+        Tick(r, Snap(body: "b2", emoteId: 1, pos: spot), 2.5);               // walks back
+        var tp = TeleportIn(ThumbsAt(r, 2, spot, 3));
+        Check.That(tp.Text.Contains("home to"), tp.Text);
+        Check.Equal(0f, tp.To.X);
+        // A few metres off it, still nearer the spot than home: home too.
+        var r2 = Died();
+        ThumbsAt(r2, 1, spot, 2);
+        Arrive(r2, 1, home.Up(Recall.LandAbove), 2.02);
+        Check.That(TeleportIn(ThumbsAt(r2, 2, new Vec3(25, 30, -50), 3)).Text.Contains("home to"), "near the spot");
+        // Nearer home than the spot: back.
+        Check.Equal(31f, TeleportIn(ThumbsAt(r2, 3, new Vec3(10, 30, -20), 4)).To.X);
     }),
 
+    ("a way back lasts 15 minutes from arriving home", () =>
+    {
+        var r = WentHome(1, 2);                                              // home at 2.02
+        Check.Equal(900f, TeleportIn(ThumbsAt(r, 2, home, 2.02 + 14.99)).To.X);
+        var stale = WentHome(1, 2);
+        NotBack(ThumbsAt(stale, 2, home, 2.02 + 15.01));
+    }),
+
+    ("a trip to a tombstone replaces the way back: that is where they are now", () =>
+    {
+        var r = WentHome();                                                  // way back to far
+        TeleportIn(Cry(r, 2, 3));
+        Arrive(r, 2, bag.Up(Recall.LandAbove), 3.02);
+        Tick(r, Snap(body: "b2", emoteId: 2, pos: home), 3.5);               // walks home
+        NotBack(ThumbsAt(r, 3, home, 4));
+    }),
+
+    ("beside the world's start with no bed, the emote says already home too", () =>
+    {
+        world.Reset();
+        world.Start = new Vec3(10, 32, -8);
+        var r = new Recall();
+        Tick(r, Snap(pos: new Vec3(12, 32, -8)), 0);
+        NotBack(Tick(r, Snap(emoteId: 1, emote: "thumbsup", pos: new Vec3(12, 32, -8)), 1));
+    }),
     ("a death spends the way back", () =>
     {
         var r = WentHome();

@@ -188,6 +188,12 @@ namespace MaiServer.Valheim.DeathRecall
         public const float LandAbove = 0.5f;
         /// <summary>Game.FindSpawnPoint puts a player at the world's start this far above its marker.</summary>
         public const float LandAboveStart = 2f;
+        /// <summary>
+        /// How long a way back lasts. Inside a base every trip home arms one, and a
+        /// thumbs up an hour later on the far side of the fort means "home", not
+        /// "back to that spot from an hour ago".
+        /// </summary>
+        public static readonly TimeSpan WayBackFor = TimeSpan.FromMinutes(15);
         /// <summary>A respawn within this of a bed's spawn spot was at that bed.</summary>
         public const float AtBedWithin = 3f;
         /// <summary>
@@ -234,6 +240,7 @@ namespace MaiServer.Valheim.DeathRecall
             public bool HasWayBack;
             public Vec3 WayBackTo;
             public Vec3 HomeLanded;
+            public TimeSpan WayBackAt;
             // A trip on its way.
             public bool Pending;
             public TripKind PendingKind;
@@ -310,6 +317,9 @@ namespace MaiServer.Valheim.DeathRecall
                         if (st.PendingKind == TripKind.Tombstone)
                         {
                             st.Used.Add(st.TargetId);
+                            // The tombstone is where they are now: a way back from
+                            // before it is somewhere they have since left behind.
+                            st.HasWayBack = false;
                             actions.Add(RecallAction.Arrived($"{p.Name} is back at their tombstone, {st.Target}"));
                         }
                         else if (st.PendingKind == TripKind.Home)
@@ -318,12 +328,13 @@ namespace MaiServer.Valheim.DeathRecall
                             // a trip the game refused leaves them where they were.
                             // From anywhere a trip home can start, a hop across their
                             // own base included (Darryl, 2026-09-25: a tombstone 67 m
-                            // out, inside the fort, still wants the toggle). No trip
-                            // starts within ArrivedWithin of home (GoHome says "already
-                            // home"), so every arrival here is a journey to undo.
+                            // out, inside the fort, still wants the toggle). A trip
+                            // only starts beyond ArrivedWithin of home (GoHome says
+                            // "already home" nearer), so it set off from somewhere else.
                             st.HasWayBack = true;
                             st.WayBackTo = st.HomeSetOffFrom;
                             st.HomeLanded = st.Target;
+                            st.WayBackAt = now;
                             actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
                         }
                         else
@@ -353,7 +364,13 @@ namespace MaiServer.Valheim.DeathRecall
                     continue;
                 }
                 // The way back is a place already known: no world lookup, no cooldown.
-                if (toHome && st.HasWayBack && p.Position.DistanceTo(st.HomeLanded) <= rules.HomeRange)
+                // Only from home: on home ground, and nearer home than the spot it
+                // goes to, so standing at (or near) that spot the emote means home,
+                // never a trip onto their own feet. And only while it is fresh.
+                if (toHome && st.HasWayBack && now - st.WayBackAt > WayBackFor) st.HasWayBack = false;
+                if (toHome && st.HasWayBack
+                    && p.Position.DistanceTo(st.HomeLanded) <= rules.HomeRange
+                    && p.Position.DistanceTo(st.HomeLanded) < p.Position.DistanceTo(st.WayBackTo))
                 {
                     actions.AddRange(Send(p, st, now, TripKind.Back, st.WayBackTo.Up(LandAbove), "",
                         "Taking you back to where you were.", $"sending {p.Name} back to where they were, {st.WayBackTo}"));
@@ -373,13 +390,11 @@ namespace MaiServer.Valheim.DeathRecall
         private const string TryAgain = "Could not look that up just now. Try again in a moment.";
 
         /// <summary>
-        /// Said on the way home. It mentions the way back whenever there will be
-        /// one, because that is the half nobody expects.
+        /// Said on the way home. Every trip home leaves a way back (GoHome sends
+        /// none from beside home), and that is the half nobody expects.
         /// </summary>
-        private static string HomeTell(PlayerSnapshot p, Vec3 target, RecallRules rules) =>
-            p.Position.DistanceTo(target) > ArrivedWithin
-                ? "Taking you home. Use the same emote here to come back."
-                : "Taking you home.";
+        private static readonly string HomeTell =
+            $"Taking you home. Use the same emote here within {(int)WayBackFor.TotalMinutes} minutes to go back.";
 
         /// <summary>
         /// A death: the cry is the trip that matters now, and a way back from before
@@ -537,7 +552,7 @@ namespace MaiServer.Valheim.DeathRecall
         private static IEnumerable<RecallAction> GoHome(PlayerSnapshot p, State st, TimeSpan now, Vec3 target, RecallRules rules, string log) =>
             p.Position.DistanceTo(target) <= ArrivedWithin
                 ? new[] { RecallAction.Tell(p.PlayerId, "You're already home.") }
-                : Send(p, st, now, TripKind.Home, target, "", HomeTell(p, target, rules), log);
+                : Send(p, st, now, TripKind.Home, target, "", HomeTell, log);
 
         private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
