@@ -1,8 +1,8 @@
 {
   "name": "DeathRecall",
-  "version_number": "0.1.2",
+  "version_number": "0.1.3",
   "website_url": "https://maiserver.com",
-  "description": "Players go back to their tombstone, where they dropped their things, with an emote (cry, by default). One trip per tombstone. Server only, players install nothing.",
+  "description": "Players go back to their tombstone, where they dropped their things, with an emote (cry, by default). Server only, players install nothing.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2350"
   ]

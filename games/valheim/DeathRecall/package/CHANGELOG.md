@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- OncePerDeath is off by default: as many trips as a player likes while the
+  tombstone is there. An owner can still switch it on.
+- A settings change made while the server runs is logged when it takes
+  effect: `applied: settings on, trigger cry, any number of trips, ...`.
+
 ## 0.1.2
 
 - Goes to your tombstone, and only there: where your things are, already

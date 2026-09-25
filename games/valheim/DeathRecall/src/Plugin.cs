@@ -29,7 +29,7 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.1.2";
+        public const string Version = "0.1.3";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -71,12 +71,15 @@ namespace MaiServer.Valheim.DeathRecall
                 "a player can use their trip back to carry metal out, or ore home.");
             _trigger = Config.Bind("General", "TriggerEmote", TriggerEmote.Cry,
                 "The emote that sends a player back to their newest tombstone.");
-            _oncePerDeath = Config.Bind("General", "OncePerDeath", true,
+            _oncePerDeath = Config.Bind("General", "OncePerDeath", false,
                 "On: one trip back per tombstone. Off: as many trips as they like while it is there.");
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
                 "On: going back follows the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 
             _live = new LiveConfig(Config, _log);
+            // Say what is now in force, so a change made while running can be
+            // checked from the console like any other applied: line.
+            _live.Reloaded += () => _log.Applied("settings " + Describe());
 
             var build = GameBridge.Build;
             _log.Ready(Version, "Valheim", build);
@@ -88,9 +91,14 @@ namespace MaiServer.Valheim.DeathRecall
             if (missing.Count > 0) _log.Warn("emotes not in this build, they will never trigger: " + string.Join(", ", missing));
 
             _log.Info(_enabled.Value
-                ? $"on: {_trigger.Value} sends a player back to their newest tombstone"
+                ? $"on: {_trigger.Value} sends a player back to their newest tombstone ({Describe()})"
                 : "off: switch Enabled on to use it");
         }
+
+        private string Describe() =>
+            $"{(_enabled.Value ? "on" : "off")}, trigger {_trigger.Value.ToString().ToLowerInvariant()}, " +
+            $"{(_oncePerDeath.Value ? "one trip per tombstone" : "any number of trips")}, " +
+            $"portal rules {(_portalRules.Value ? "followed" : "ignored")}";
 
         private void Update()
         {

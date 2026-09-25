@@ -205,12 +205,22 @@ return Check.Run(
         Check.Equal(0, Tick(r, Snap(body: "b2", emoteId: 2, emote: ""), 2).Count);
     }),
 
-    ("one trip per tombstone: a second cry is refused, and says why", () =>
+    ("any number of trips by default", () =>
     {
+        Check.That(!new RecallRules().OncePerDeath);
         var r = Died();
         Cry(r, 1, 2);
         Arrive(r, 1, bag, 2.2);
-        var acts = Cry(r, 2, 3);
+        Check.That(Cry(r, 2, 3).Any(a => a.Kind == RecallActionKind.Teleport));
+    }),
+
+    ("with OncePerDeath on, a second cry is refused, and says why", () =>
+    {
+        var once = On(x => x.OncePerDeath = true);
+        var r = Died();
+        Cry(r, 1, 2, once);
+        Arrive(r, 1, bag, 2.2);
+        var acts = Cry(r, 2, 3, once);
         Check.That(acts.All(a => a.Kind != RecallActionKind.Teleport));
         Check.That(acts.Single().Text.Contains("already gone back"));
     }),

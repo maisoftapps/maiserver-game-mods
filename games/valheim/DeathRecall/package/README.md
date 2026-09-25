@@ -10,9 +10,9 @@ you are taken straight back to your tombstone, the bag of things you dropped.
   the world, so it works after a server restart and for deaths from before the
   mod was installed. Several tombstones? You go to the newest; empty it and
   cry again for the next.
-- **One trip per tombstone**, and it follows your world's portal rules: none at
-  all if portals are switched off, and none during a boss fight if your world
-  blocks portals then.
+- **Follows your world's portal rules**: no trips at all if portals are
+  switched off, and none during a boss fight if your world blocks portals then.
+  An owner can also limit it to one trip per tombstone.
 
 ## Settings
 
@@ -23,7 +23,7 @@ the server is running.
 |---|---|---|
 | Enabled | false | Turns it on. |
 | TriggerEmote | Cry | The emote that sends a player back. Any of Valheim's emotes. |
-| OncePerDeath | true | One trip back per tombstone. |
+| OncePerDeath | false | On: one trip back per tombstone. Off: as many as they like while it is there. |
 | FollowPortalRules | true | Blocked when the world switches portals off (NoPortals), and during a boss fight when it blocks portals then (NoBossPortals). |
 
 ## Worth knowing
@@ -45,7 +45,7 @@ the server is running.
 The server log says what happened:
 
 ```
-[maiServer.DeathRecall] ready 0.1.2 on Valheim l-1.0.15
+[maiServer.DeathRecall] ready 0.1.3 on Valheim l-1.0.15
 [maiServer.DeathRecall] Ann died at 1204, -388
 [maiServer.DeathRecall] sending Ann back to 1204, -388
 [maiServer.DeathRecall] applied: Ann is back at 1204, -388

@@ -81,7 +81,7 @@ namespace MaiServer.Valheim.DeathRecall
         public bool Enabled { get; set; }
         /// <summary>Lower-cased emote name, as the game sends it.</summary>
         public string Trigger { get; set; } = "cry";
-        public bool OncePerDeath { get; set; } = true;
+        public bool OncePerDeath { get; set; }
         /// <summary>
         /// Set when the world's portal rules forbid a trip right now, to the reason
         /// told to the player ("Portals are switched off on this world."). Null when
