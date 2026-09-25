@@ -21,7 +21,7 @@ var yorik = new PlayerSeen(111, "Yorik", "Steam_76561198073476969", false, "play
 var yorikSpawned = new PlayerSeen(111, "Yorik", "Steam_76561198073476969", false, "playfab/D0B1A0E754455A43", 2097591769);
 var will = new PlayerSeen(222, "Will", "Xbox_123", false, "playfab/ABCDEF", 55);
 
-return Check.Run(
+var rosterTests = new (string Name, Action Body)[] {
     ("the first look writes the file, with each player", () =>
     {
         var f = Parse(new Roster(S(60)).Update(new[] { yorik }, S(0), t0));
@@ -40,6 +40,16 @@ return Check.Run(
         Check.Equal("playfab/D0B1A0E754455A43", p.GetProperty("networkId").GetString());
         Check.Equal("", p.GetProperty("playerId").GetString());
         Check.Equal("2026-09-25T06:23:05Z", p.GetProperty("joinedAt").GetString());
+        Check.Equal(false, p.GetProperty("admin").GetBoolean());
+    }),
+
+    ("an admin is marked, and becoming one is written at once", () =>
+    {
+        var r = new Roster(S(60));
+        r.Update(new[] { yorik }, S(0), t0);
+        r.Written();
+        var made = new PlayerSeen(111, "Yorik", yorik.PlatformId, false, yorik.NetworkId, 0, admin: true);
+        Check.Equal(true, Only(Parse(r.Update(new[] { made }, S(1), t0))).GetProperty("admin").GetBoolean());
     }),
 
     ("an empty server is written too, so a reader learns there is nobody on", () =>
@@ -185,4 +195,6 @@ return Check.Run(
             Directory.Delete(root, true);
         }
     })
-);
+};
+
+return Check.Run(rosterTests.Concat(RequestTests.All).ToArray());

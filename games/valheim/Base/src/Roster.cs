@@ -8,8 +8,9 @@ namespace MaiServer.Valheim.Base
     /// <summary>One connected player, as the server sees them this moment. Plain data, so the logic tests without the game.</summary>
     internal sealed class PlayerSeen
     {
-        public PlayerSeen(long peer, string name, string platformId, bool platformIdVerified, string networkId, long playerId)
+        public PlayerSeen(long peer, string name, string platformId, bool platformIdVerified, string networkId, long playerId, bool admin = false)
         {
+            Admin = admin;
             Peer = peer;
             Name = name;
             PlatformId = platformId;
@@ -39,6 +40,8 @@ namespace MaiServer.Valheim.Base
         public string NetworkId { get; }
         /// <summary>The character's player id (what tombstones and beds are owned by), 0 until they spawn.</summary>
         public long PlayerId { get; }
+        /// <summary>On the game's admin list, as the game checks it for this connection.</summary>
+        public bool Admin { get; }
     }
 
     /// <summary>
@@ -164,6 +167,7 @@ namespace MaiServer.Valheim.Base
             ("platformIdFirstSeen", Json.Str(t.PlatformIdFirstSeen)),
             ("networkId", Json.Str(t.Now.NetworkId)),
             ("playerId", Json.Str(t.LastPlayerId == 0 ? "" : Json.Num(t.LastPlayerId))),
-            ("joinedAt", Json.Str(t.JoinedAt)));
+            ("joinedAt", Json.Str(t.JoinedAt)),
+            ("admin", Json.Bool(t.Now.Admin)));
     }
 }

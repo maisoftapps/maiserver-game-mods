@@ -1,15 +1,26 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 
 namespace MaiServer.Valheim.Base
 {
     /// <summary>
-    /// Everything this mod reads from the game, in one place. Public members only,
-    /// and no patches: it reads the server's own list of connections.
+    /// Everything this mod reads from, and asks of, the game, in one place. No
+    /// patches. It reads the server's own list of connections, and on the owner's
+    /// request (RequestBox) kicks a connection or edits the game's own ban and
+    /// admin lists, which the game then saves to its *list.txt files as its own
+    /// console commands would. Four private members for that, found by name here
+    /// and checked in Bind.
     /// </summary>
     internal static class GameBridge
     {
+        private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+        private static FieldInfo? _adminList;
+        private static FieldInfo? _bannedList;
+        private static MethodInfo? _internalKick;
+        private static MethodInfo? _sendAdminList;
+
         /// <summary>The build as the game reports it, e.g. "l-1.0.15".</summary>
         public static string Build => global::Version.GetVersionString(false);
 
@@ -42,6 +53,81 @@ namespace MaiServer.Valheim.Base
             if (typeof(ZNet).GetMethod("IsServer", Type.EmptyTypes) == null)
                 throw new MissingMethodException("ZNet.IsServer() not found in this game build");
             _ = ZDOVars.s_playerID + typeof(ZSteamSocket).Name.Length + typeof(ZPlayFabSocket).Name.Length;
+
+            // For the owner's requests. The public Kick(string) and Ban(string) look
+            // a player up by CHARACTER NAME before their id (ZNet.InternalBan), and a
+            // character name is the player's to choose; these go by connection and id.
+            _adminList = ListField("m_adminList");
+            _bannedList = ListField("m_bannedList");
+            _internalKick = typeof(ZNet).GetMethod("InternalKick", Private, null, new[] { typeof(ZNetPeer) }, null)
+                ?? throw new MissingMethodException("ZNet.InternalKick(ZNetPeer) not found in this game build");
+            // Only RPC_PeerInfo calls it: without it a new admin's game learns at their next join.
+            _sendAdminList = typeof(ZNet).GetMethod("SendAdminList", Private, null, Type.EmptyTypes, null)
+                ?? throw new MissingMethodException("ZNet.SendAdminList() not found in this game build");
+            if (typeof(ZNet).GetMethod("GetPeer", new[] { typeof(long) }) == null)
+                throw new MissingMethodException("ZNet.GetPeer(long) not found in this game build");
+            if (typeof(ZNet).GetMethod("IsAdmin", new[] { typeof(string) }) == null)
+                throw new MissingMethodException("ZNet.IsAdmin(string) not found in this game build");
+            foreach (var name in new[] { "Add", "Remove", "Contains" })
+                if (typeof(SyncedList).GetMethod(name, new[] { typeof(string) }) == null)
+                    throw new MissingMethodException($"SyncedList.{name}(string) not found in this game build");
+        }
+
+        private static FieldInfo ListField(string name)
+        {
+            var f = typeof(ZNet).GetField(name, Private);
+            if (f == null || f.FieldType != typeof(SyncedList))
+                throw new MissingFieldException($"ZNet.{name} (a SyncedList) not found in this game build");
+            return f;
+        }
+
+        /// <summary>The owner's requests, carried out through the game's own lists and kick.</summary>
+        public static IServerActions Actions { get; } = new GameActions();
+
+        private sealed class GameActions : IServerActions
+        {
+            private static SyncedList List(FieldInfo? f) => (SyncedList)f!.GetValue(ZNet.instance);
+
+            public bool Kick(long peer)
+            {
+                var p = ZNet.instance.GetPeer(peer);
+                if (p == null || p.m_uid == 0) return false;
+                _internalKick!.Invoke(ZNet.instance, new object[] { p });
+                return true;
+            }
+
+            public bool Ban(string target) => Add(List(_bannedList), target);
+            public bool Unban(string target) => Remove(List(_bannedList), target);
+            public bool Admin(string target) => Add(List(_adminList), target);
+            public bool Unadmin(string target) => Remove(List(_adminList), target);
+            public void SendAdminList() => _sendAdminList!.Invoke(ZNet.instance, null);
+
+            // ZNet.ListContainsId treats "Steam_7656…" and a bare "7656…" as the same
+            // person, and hand-edited lists often hold the bare form. Adding is a
+            // no-op when either is there; removing takes both.
+            private static bool Add(SyncedList list, string target)
+            {
+                if (Forms(target).Any(list.Contains)) return false;
+                list.Add(target);
+                return true;
+            }
+
+            private static bool Remove(SyncedList list, string target)
+            {
+                var removed = false;
+                foreach (var form in Forms(target))
+                {
+                    if (!list.Contains(form)) continue;
+                    list.Remove(form);
+                    removed = true;
+                }
+                return removed;
+            }
+
+            private static IEnumerable<string> Forms(string target) =>
+                target.StartsWith("Steam_", StringComparison.Ordinal)
+                    ? new[] { target, target.Substring("Steam_".Length) }
+                    : new[] { target };
         }
 
         /// <summary>A dedicated server, or a player hosting, that is up.</summary>
@@ -100,10 +186,13 @@ namespace MaiServer.Valheim.Base
             // client-sent m_playfabId.
             var endpoint = playfab ? socket!.GetEndPointString() ?? "" : "";
             var networkId = endpoint.StartsWith("playfab/", StringComparison.Ordinal) && endpoint.Length > "playfab/".Length ? endpoint : "";
+            // As the game decides it for this connection's server commands: by the
+            // id its socket reports, which on crossplay is the player's own claim.
+            var admin = (steam || playfab) && ZNet.instance.IsAdmin(socket!.GetHostName() ?? "");
             return new PlayerSeen(peer.m_uid, peer.m_playerName ?? "", host,
                 // RPC_PeerInfo verifies a Steam session ticket against a Steam
                 // socket's id; a crossplay server listens on PlayFab alone.
-                steam, networkId, PlayerIdOf(peer));
+                steam, networkId, PlayerIdOf(peer), admin);
         }
 
         /// <summary>

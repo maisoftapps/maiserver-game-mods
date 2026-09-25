@@ -2,11 +2,14 @@
 
 Who is on your server, in a file your host, a bot or a script can read:
 `BepInEx/maiServer/status.json`, rewritten whenever someone joins or leaves,
-and at least once a minute so its time stamp also says the server is up.
+and at least once a minute so its time stamp also says the server is up. And
+kick, ban and admin, asked for by your host the same way, through files.
 
 - **Server only.** Players install nothing. Crossplay players join as normal.
-- **Changes nothing in the game.** It only reads the server's own list of
-  connections, and patches nothing.
+- **Patches nothing.** It reads the server's own list of connections. It
+  changes something only when your host asks (below): a kick, or an entry in
+  the game's own ban or admin list, saved to the game's own `bannedlist.txt`
+  and `adminlist.txt` exactly as the game's console commands would.
 - **A file, not console lines.** Players control text the game prints to the
   console (their character name, and on crossplay their platform id), and a
   line break in it prints a forged line. Players cannot write this file; like
@@ -31,7 +34,8 @@ and at least once a minute so its time stamp also says the server is up.
       "platformIdFirstSeen": "Steam_76561198073476969",
       "networkId": "playfab/D0B1A0E754455A43",
       "playerId": "2097591769",
-      "joinedAt": "2026-09-25T06:23:05Z"
+      "joinedAt": "2026-09-25T06:23:05Z",
+      "admin": false
     }
   ]
 }
@@ -55,7 +59,43 @@ and at least once a minute so its time stamp also says the server is up.
   down, or it has only just started. An `at` older than `writeEverySeconds`
   plus a little means the file is stale: the server stopped without saying so.
   `unreadable` counts players who are on but could not be read.
+- `admin` is whether the game counts this connection as admin, checked the
+  way the game checks it: by `platformId`. On a crossplay server that is the
+  player's own claim, so anyone whose game claims an admin's id is treated as
+  that admin, by the game itself, with or without this mod.
 - Fields are only ever added; a change of meaning is a new `v`.
+
+## Requests: kick, ban, admin
+
+Your host writes a file into `BepInEx/maiServer/requests`, named `<id>.req`,
+of `key=value` lines:
+
+```
+v=1
+id=r_0a1b2c
+action=ban
+peer=111
+target=Steam_76561198073476969
+expires=2026-09-25T18:05:00Z
+```
+
+- `action` is `kick`, `ban`, `unban`, `admin` or `unadmin`.
+- `kick` takes a `peer` (from the status file) and nothing else. The others
+  take one to four `target` lines: platform ids, as the game's lists hold
+  them. `ban` may also take a `peer`, kicked at once; the game itself kicks
+  anyone on its ban list within 5 seconds anyway.
+- `id` is letters, digits, `-` and `_`, and must match the file name. A
+  target must look like `Platform_id`: nothing else can reach the game's
+  lists, where a line break would add an entry.
+- After `expires` (UTC) the request is refused, so one left waiting while the
+  server was down does not act hours later.
+- The answer appears as `BepInEx/maiServer/results/<id>.json`, kept an hour:
+  `{"v":1,"id":"r_0a1b2c","ok":true,"code":"done","detail":"banned and kicked","at":"…"}`.
+  `code` is `done`, `not_connected` (a kick found nobody), `expired`,
+  `invalid` or `off`. Each request runs at most once.
+- Admin changes are sent to every connected game at once, so a new admin
+  does not have to rejoin. Removing an entry also removes a bare SteamID
+  (`7656…`), which the game treats as the same person.
 
 ## Settings
 
@@ -66,6 +106,7 @@ server is running.
 |---|---|---|
 | Enabled | true | Keeps the file. Off: it says `"reporting": false`. |
 | WriteEverySeconds | 60 | The file is rewritten when the list changes, and at least this often (10 to 3600). |
+| AllowRequests | true | Carries out your host's kick, ban and admin requests. Off: each is answered `off`. |
 
 ---
 

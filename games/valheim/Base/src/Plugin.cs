@@ -10,25 +10,29 @@ namespace MaiServer.Valheim.Base
     /// <summary>
     /// Who is on the server, in a status file a host reads by machine
     /// (BepInEx/maiServer/status.json): each player's name, their platform id
-    /// (what the game's ban, admin and permitted lists hold), and on crossplay
-    /// servers the PlayFab account the network connected, which their game does
-    /// not get to choose.
+    /// (what the game's ban, admin and permitted lists hold), whether the game
+    /// counts them as admin, and on crossplay servers the PlayFab account the
+    /// network connected, which their game does not get to choose.
     ///
     /// A file, not console lines: players control text the game prints to the
-    /// console, and can forge a line with it (see Roster). It changes nothing in
-    /// the game (contract rule 2 holds trivially), patches nothing, and only reads
-    /// the server's own list of connections.
+    /// console, and can forge a line with it (see Roster).
+    ///
+    /// And the owner's player actions, from their host: kick, ban, unban, make
+    /// admin, remove admin (RequestBox). Requests arrive as files in
+    /// BepInEx/maiServer/requests, which players cannot write; each is carried out
+    /// through the game's own lists, which the game saves as its console commands
+    /// would. Nothing is patched. AllowRequests switches the actions off.
     /// </summary>
     [BepInPlugin(Guid, DisplayName, Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.maiserver.valheim.base";
         public const string DisplayName = "maiServer Base";
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
 
         private const string ModName = "Base";
         private const string IssuesUrl = "https://maiserver.com";
-        private static readonly string[] TestedBuilds = { "l-1.0.15" };
+        private static readonly string[] TestedBuilds = { "l-1.0.15", "l-1.0.16" };
         private static readonly TimeSpan LookEvery = TimeSpan.FromSeconds(1);
 
         private ModLog _log = null!;
@@ -36,8 +40,10 @@ namespace MaiServer.Valheim.Base
         private LiveConfig? _live;
         private ConfigEntry<bool> _enabled = null!;
         private ConfigEntry<int> _writeEvery = null!;
+        private ConfigEntry<bool> _allowRequests = null!;
         private Roster _roster = null!;
         private StatusFile _file = null!;
+        private RequestBox _box = null!;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private float _nextLook;
         private bool _reporting;
@@ -61,14 +67,17 @@ namespace MaiServer.Valheim.Base
                 new ConfigDescription(
                     "The file is rewritten whenever the list changes, and at least this often, so its time stamp also says the server is up.",
                     new AcceptableValueRange<int>(10, 3600)));
+            _allowRequests = Config.Bind("General", "AllowRequests", true,
+                "On: your host's app can kick and ban players and make them admin, through files in BepInEx/maiServer/requests. Off: each request is answered as refused.");
             _roster = new Roster(TimeSpan.FromSeconds(_writeEvery.Value));
             _file = new StatusFile(Paths.BepInExRootPath);
+            _box = new RequestBox(Paths.BepInExRootPath);
 
             _live = new LiveConfig(Config, _log);
             _live.Reloaded += () =>
             {
                 _roster.WriteEvery = TimeSpan.FromSeconds(_writeEvery.Value);
-                _log.Applied($"settings {(_enabled.Value ? "on" : "off")}, written at least every {_writeEvery.Value} s");
+                _log.Applied($"settings {(_enabled.Value ? "on" : "off")}, written at least every {_writeEvery.Value} s, requests {(_allowRequests.Value ? "allowed" : "refused")}");
             };
 
             var build = GameBridge.Build;
@@ -76,6 +85,7 @@ namespace MaiServer.Valheim.Base
             if (!BuildCheck.IsTested(build, TestedBuilds))
                 _log.Untested(build, IssuesUrl);
             _log.Info("players: " + _file.Location);
+            _log.Info("requests: " + _box.RequestsLocation + (_allowRequests.Value ? "" : " (refused: AllowRequests is off)"));
             // A file left by a crash still says who was on then. Until the first
             // look, nobody is being reported. Only a warning if it fails: the looks
             // keep trying, and a disk that stays broken trips the guard there.
@@ -91,6 +101,15 @@ namespace MaiServer.Valheim.Base
             if (Time.unscaledTime < _nextLook) return;
             _nextLook = Time.unscaledTime + (float)LookEvery.TotalSeconds;
             _guard.Try("look", Look);
+            // Its own entry: a request that keeps failing must not cost the player list.
+            _guard.Try("requests", Requests);
+        }
+
+        private void Requests()
+        {
+            // Only on a running server: the game's lists and connections exist then.
+            if (!_enabled.Value || !GameBridge.ServerReady) return;
+            _box.Process(_allowRequests.Value ? GameBridge.Actions : null, DateTime.UtcNow, _log.Info);
         }
 
         private void OnDestroy()
