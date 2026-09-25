@@ -102,7 +102,7 @@ namespace MaiServer.Valheim.Base
                 var p = ZNet.instance.GetPeer(peer);
                 if (p == null || p.m_uid == 0) return null;
                 var (platformId, networkId) = IdsOf(p.m_socket);
-                return new PeerIdentity(platformId, networkId);
+                return new PeerIdentity(platformId, networkId, TrustKeyOf(p.m_socket));
             }
 
             public bool Kick(long peer)
@@ -164,7 +164,8 @@ namespace MaiServer.Valheim.Base
         /// </summary>
         /// <param name="failed">Called once per peer that could not be read; the rest are still returned.</param>
         /// <exception cref="InvalidOperationException">Every joined peer failed: that is a broken build, not an empty server.</exception>
-        public static List<PlayerSeen> Players(Action<Exception> failed)
+        /// <param name="trusted">Is this trust key on the trusted list?</param>
+        public static List<PlayerSeen> Players(Action<Exception> failed, Func<string, bool> trusted)
         {
             var joined = 0;
             Exception? first = null;
@@ -175,7 +176,7 @@ namespace MaiServer.Valheim.Base
                 joined++;
                 try
                 {
-                    players.Add(Read(peer));
+                    players.Add(Read(peer, trusted));
                 }
                 catch (Exception e)
                 {
@@ -192,7 +193,7 @@ namespace MaiServer.Valheim.Base
             return players;
         }
 
-        private static PlayerSeen Read(ZNetPeer peer)
+        private static PlayerSeen Read(ZNetPeer peer, Func<string, bool> trusted)
         {
             var socket = peer.m_socket;
             var steam = socket is ZSteamSocket;
@@ -204,7 +205,24 @@ namespace MaiServer.Valheim.Base
             return new PlayerSeen(peer.m_uid, peer.m_playerName ?? "", host,
                 // RPC_PeerInfo verifies a Steam session ticket against a Steam
                 // socket's id; a crossplay server listens on PlayFab alone.
-                steam, networkId, PlayerIdOf(peer), admin);
+                steam, networkId, PlayerIdOf(peer), admin, TrustKeyOf(socket) is { Length: > 0 } key && trusted(key));
+        }
+
+        /// <summary>
+        /// What trust records for a connection (TrustKeys): the PlayFab account the
+        /// network connected on crossplay, the SteamID on a Steam connection (the
+        /// game checks its ticket before the password). Empty for anything else.
+        /// Used at the handshake too, before the game knows anything else of them.
+        /// </summary>
+        public static string TrustKeyOf(ISocket? socket)
+        {
+            if (socket is ZPlayFabSocket) return IdsOf(socket).NetworkId;
+            if (socket is ZSteamSocket)
+            {
+                var host = IdsOf(socket).PlatformId;
+                return TrustKeys.IsKey(host) ? host : "";
+            }
+            return "";
         }
 
         /// <summary>The platform id (as the game's lists hold it) and network id of a connection's socket.</summary>

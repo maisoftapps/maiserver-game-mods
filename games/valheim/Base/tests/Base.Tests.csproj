@@ -15,5 +15,6 @@
     <Compile Include="../src/StatusFile.cs" Link="src/StatusFile.cs" />
     <Compile Include="../src/Requests.cs" Link="src/Requests.cs" />
     <Compile Include="../src/RequestBox.cs" Link="src/RequestBox.cs" />
+    <Compile Include="../src/Trust.cs" Link="src/Trust.cs" />
   </ItemGroup>
 </Project>

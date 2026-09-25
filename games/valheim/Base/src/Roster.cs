@@ -8,9 +8,10 @@ namespace MaiServer.Valheim.Base
     /// <summary>One connected player, as the server sees them this moment. Plain data, so the logic tests without the game.</summary>
     internal sealed class PlayerSeen
     {
-        public PlayerSeen(long peer, string name, string platformId, bool platformIdVerified, string networkId, long playerId, bool admin = false)
+        public PlayerSeen(long peer, string name, string platformId, bool platformIdVerified, string networkId, long playerId, bool admin = false, bool trusted = false)
         {
             Admin = admin;
+            Trusted = trusted;
             Peer = peer;
             Name = name;
             PlatformId = platformId;
@@ -42,6 +43,8 @@ namespace MaiServer.Valheim.Base
         public long PlayerId { get; }
         /// <summary>On the game's admin list, as the game checks it for this connection.</summary>
         public bool Admin { get; }
+        /// <summary>The account this connection came in on is trusted: its next join skips the password.</summary>
+        public bool Trusted { get; }
     }
 
     /// <summary>
@@ -96,6 +99,13 @@ namespace MaiServer.Valheim.Base
         /// </summary>
         public bool TakingRequests { get; set; }
 
+        /// <summary>
+        /// Whether trusted players skip the password right now: switched on, and the
+        /// game's join hooked. Written as "trust"; a host should not offer Trust
+        /// while it is false or absent.
+        /// </summary>
+        public bool TrustWorking { get; set; }
+
         /// <summary>Forget everyone: after the mod was switched off, or the server went away.</summary>
         public void Reset()
         {
@@ -136,7 +146,7 @@ namespace MaiServer.Valheim.Base
 
             // Everything the file says except the time: a change to any of it is due at once.
             var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))
-                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests;
+                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests + "/" + TrustWorking;
             if (players == _lastPlayers && _lastWrite != null && now - _lastWrite.Value < WriteEvery) return null;
             _pendingPlayers = players;
             _pendingAt = now;
@@ -146,6 +156,7 @@ namespace MaiServer.Valheim.Base
                 ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
                 ("reporting", Json.Bool(true)),
                 ("requests", Json.Bool(TakingRequests)),
+                ("trust", Json.Bool(TrustWorking)),
                 ("count", Json.Num(_on.Count)),
                 ("unreadable", Json.Num(unreadable)),
                 ("players", Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))));
@@ -158,6 +169,7 @@ namespace MaiServer.Valheim.Base
             ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
             ("reporting", Json.Bool(false)),
             ("requests", Json.Bool(false)),
+            ("trust", Json.Bool(false)),
             ("count", Json.Num(0)),
             ("unreadable", Json.Num(0)),
             ("players", Json.Arr(Array.Empty<string>())));
@@ -178,6 +190,7 @@ namespace MaiServer.Valheim.Base
             ("networkId", Json.Str(t.Now.NetworkId)),
             ("playerId", Json.Str(t.LastPlayerId == 0 ? "" : Json.Num(t.LastPlayerId))),
             ("joinedAt", Json.Str(t.JoinedAt)),
-            ("admin", Json.Bool(t.Now.Admin)));
+            ("admin", Json.Bool(t.Now.Admin)),
+            ("trusted", Json.Bool(t.Now.Trusted)));
     }
 }

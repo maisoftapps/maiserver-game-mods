@@ -3,13 +3,16 @@
 Who is on your server, in a file your host, a bot or a script can read:
 `BepInEx/maiServer/status.json`, rewritten whenever someone joins or leaves,
 and at least once a minute so its time stamp also says the server is up. And
-kick, ban and admin, asked for by your host the same way, through files.
+kick, ban, admin and trusted joins, asked for by your host the same way,
+through files.
 
 - **Server only.** Players install nothing. Crossplay players join as normal.
-- **Patches nothing.** It reads the server's own list of connections. It
-  changes something only when your host asks (below): a kick, or an entry in
-  the game's own ban or admin list, saved to the game's own `bannedlist.txt`
-  and `adminlist.txt` exactly as the game's console commands would.
+- **Patches one thing: the password check, for trusted players.** Otherwise it
+  reads the server's own list of connections, and changes something only when
+  your host asks (below): a kick, or an entry in the game's own ban or admin
+  list, saved to the game's own `bannedlist.txt` and `adminlist.txt` exactly
+  as the game's console commands would. If a game update moves the password
+  check, trusted joins switch off and everything else carries on.
 - **A file, not console lines.** Players control text the game prints to the
   console (their character name, and on crossplay their platform id), and a
   line break in it prints a forged line. Players cannot write this file; like
@@ -24,6 +27,7 @@ kick, ban and admin, asked for by your host the same way, through files.
   "writeEverySeconds": 60,
   "reporting": true,
   "requests": true,
+  "trust": true,
   "count": 1,
   "unreadable": 0,
   "players": [
@@ -36,7 +40,8 @@ kick, ban and admin, asked for by your host the same way, through files.
       "networkId": "playfab/D0B1A0E754455A43",
       "playerId": "2097591769",
       "joinedAt": "2026-09-25T06:23:05Z",
-      "admin": false
+      "admin": false,
+      "trusted": false
     }
   ]
 }
@@ -66,6 +71,9 @@ kick, ban and admin, asked for by your host the same way, through files.
   way the game checks it: by `platformId`. On a crossplay server that is the
   player's own claim, so anyone whose game claims an admin's id is treated as
   that admin, by the game itself, with or without this mod.
+- `trust` is true while trusted joins are working (switched on, requests
+  allowed, and the game's password check patched). `trusted` says the account
+  this player came in on is trusted: their next join skips the password.
 - Fields are only ever added; a change of meaning is a new `v`.
 
 ## Requests: kick, ban, admin
@@ -83,7 +91,7 @@ expires=2026-09-25T18:05:00Z
 end
 ```
 
-- `action` is `kick`, `ban`, `unban`, `admin` or `unadmin`.
+- `action` is `kick`, `ban`, `unban`, `admin`, `unadmin`, `trust` or `untrust`.
 - `kick` takes a `peer` (from the status file) and optionally `expect`: who
   the host saw on it, by `networkId` (`playfab/…`, which a crossplay player
   cannot change) or `platformId`. If someone else holds that connection now,
@@ -91,6 +99,11 @@ end
   as the game's lists hold them. `ban` may also take a `peer` (and `expect`),
   kicked at once if it is who was meant; the game itself kicks anyone on its
   ban list within 5 seconds anyway.
+- `trust` takes a `peer` and an `expect` that is the account that connection
+  came in on: its `networkId` on a crossplay server, or its `platformId` on a
+  Steam connection (where `platformIdVerified` is true). Anything else is
+  refused: a crossplay platform id is only the player's claim. `untrust`
+  takes one to four such accounts as `target` lines.
 - `end` must be the last line: a file read before it has all arrived is
   never taken for a shorter request.
 - `id` is letters, digits, `-` and `_` (at most 64), unique per request, and
@@ -106,10 +119,11 @@ end
   `{"v":1,"id":"r_0a1b2c","ok":true,"code":"done","detail":"banned and kicked","at":"…"}`.
   `code` is one of:
   - `done`;
-  - `not_connected` or `someone_else` (a kick found nobody, or not the player meant);
+  - `not_connected` or `someone_else` (a kick or trust found nobody, or not the player meant);
+  - `not_trustable` (a connection with no account the server can check);
   - `not_recognised` (the game would not match that id; nothing was changed);
   - `still_listed` (the list still holds them in a form this could not remove);
-  - `expired`, `invalid`, or `off` (switched off);
+  - `expired`, `invalid`, or `off` (switched off, or trusted joins not working);
   - `failed` (the game threw);
   - `interrupted` (the server stopped mid-request: check the list).
 - Each request runs at most once: it is renamed `<id>.run` before it runs,
@@ -122,6 +136,29 @@ end
 - If the folder itself cannot be handled (a full disk), requests stop until
   the server restarts. The player list carries on.
 
+## Trusted joins
+
+A player you trust joins without the password. Trust is given to a player who
+is on (so they got in with the password once), and recorded as the account
+their game connected with, in `BepInEx/maiServer/trusted.txt`, one per line:
+
+- `playfab/<id>` on a crossplay server: the PlayFab account the network
+  connected. The player's game cannot choose it, so nobody else can join as
+  them by claiming their Steam or Xbox id. A player who signs in to another
+  account is asked for the password again.
+- `Steam_<id>` on a Steam connection (crossplay off): checked by the game with
+  a Steam session ticket.
+
+The ban list and the permitted list still apply, before the password, as
+always. Trust is not the game's permitted list: that list refuses everyone
+who is not on it. Edit the file by hand if you like; a change counts within a
+second. A line that is not one of the two forms counts for nothing.
+
+How: when a trusted account connects, the game is told this connection needs
+no password, and the password check lets its empty password through. Nobody
+else's join is touched. If anything about it fails, the password is asked
+for.
+
 ## Settings
 
 Edit `BepInEx/config/com.maiserver.valheim.base.cfg`. Changes apply while the
@@ -131,7 +168,8 @@ server is running.
 |---|---|---|
 | Enabled | true | Keeps the file. Off: it says `"reporting": false`. |
 | WriteEverySeconds | 60 | The file is rewritten when the list changes, and at least this often (10 to 3600). |
-| AllowRequests | true | Carries out your host's kick, ban and admin requests. Off (or `Enabled` off): each is answered `off`. |
+| AllowRequests | true | Carries out your host's kick, ban, admin and trust requests. Off (or `Enabled` off): each is answered `off`. |
+| TrustedJoins | true | Trusted players join without the password. Off (or `Enabled` off): everyone is asked for it, and trust requests are answered `off`. |
 
 ---
 

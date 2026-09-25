@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace MaiServer.Valheim.Base
 {
-    internal enum ActionKind { Kick, Ban, Unban, Admin, Unadmin }
+    internal enum ActionKind { Kick, Ban, Unban, Admin, Unadmin, Trust, Untrust }
 
     internal enum GameList { Banned, Admin }
 
@@ -26,11 +26,11 @@ namespace MaiServer.Valheim.Base
         /// <summary>Names the request's file and its result's. Unique per request: a reused id is answered by the old result.</summary>
         public string Id { get; }
         public ActionKind Kind { get; }
-        /// <summary>The connection to kick (status.json's "peer"), or 0.</summary>
+        /// <summary>The connection to kick or trust (status.json's "peer"), or 0.</summary>
         public long Peer { get; }
         /// <summary>With a peer: who the host saw on that connection, by network id ("playfab/…") or platform id. Someone else there now is not kicked.</summary>
         public string? Expect { get; }
-        /// <summary>Platform ids for the game's ban or admin list, as those lists hold them ("Steam_7656…").</summary>
+        /// <summary>Platform ids for the game's ban or admin list, as those lists hold them ("Steam_7656…"); for untrust, trust keys (TrustKeys).</summary>
         public IReadOnlyList<string> Targets { get; }
         /// <summary>After this (UTC) the request is refused, not carried out.</summary>
         public DateTime Expires { get; }
@@ -51,9 +51,9 @@ namespace MaiServer.Valheim.Base
     ///   v=1
     ///   id=r_0a1b2c
     ///   action=ban
-    ///   peer=4417228871230       (kick: required; ban: optional, kicked at once if it is who was meant)
-    ///   expect=playfab/D0B1…     (with a peer: who the host saw on it, its network or platform id)
-    ///   target=Steam_76561198…   (ban, unban, admin, unadmin: 1 to 4 lines)
+    ///   peer=4417228871230       (kick, trust: required; ban: optional, kicked at once if it is who was meant)
+    ///   expect=playfab/D0B1…     (with a peer: who the host saw on it, its network or platform id; trust: required, its trust key)
+    ///   target=Steam_76561198…   (ban, unban, admin, unadmin: 1 to 4 platform ids; untrust: 1 to 4 trust keys)
     ///   expires=2026-09-25T18:05:00Z
     ///   end
     /// </summary>
@@ -95,7 +95,9 @@ namespace MaiServer.Valheim.Base
                 var value = line.Substring(eq + 1);
                 if (key == "target")
                 {
-                    if (!TargetPattern.IsMatch(value)) throw new FormatException("a target that is not a platform id");
+                    // Held to a pattern once the action is known: platform ids for the
+                    // game's lists, trust keys for untrust.
+                    if (!TargetPattern.IsMatch(value) && !TrustKeys.IsKey(value)) throw new FormatException("a target that is not a platform id");
                     if (!targets.Contains(value)) targets.Add(value);
                     continue;
                 }
@@ -116,6 +118,8 @@ namespace MaiServer.Valheim.Base
                 "unban" => ActionKind.Unban,
                 "admin" => ActionKind.Admin,
                 "unadmin" => ActionKind.Unadmin,
+                "trust" => ActionKind.Trust,
+                "untrust" => ActionKind.Untrust,
                 _ => throw new FormatException("an unknown action"),
             };
             if (!values.TryGetValue("expires", out var ex)
@@ -138,10 +142,21 @@ namespace MaiServer.Valheim.Base
                 if (peer == 0) throw new FormatException("kick without a peer");
                 if (targets.Count > 0) throw new FormatException("kick takes no targets");
             }
+            else if (kind == ActionKind.Trust)
+            {
+                // By connection only, and only the account the host saw on it: an id
+                // alone could be anyone's claim.
+                if (peer == 0) throw new FormatException("trust without a peer");
+                if (!TrustKeys.IsKey(expect)) throw new FormatException("trust without an expect that is an account (playfab/… or Steam_…)");
+                if (targets.Count > 0) throw new FormatException("trust takes no targets");
+            }
             else
             {
                 if (targets.Count == 0) throw new FormatException(action + " without a target");
                 if (targets.Count > MaxTargets) throw new FormatException("more than " + MaxTargets + " targets");
+                var fits = kind == ActionKind.Untrust ? (Func<string, bool>)TrustKeys.IsKey : TargetPattern.IsMatch;
+                if (!targets.All(fits))
+                    throw new FormatException(kind == ActionKind.Untrust ? "a target that is not an account (playfab/… or Steam_…)" : "a target that is not a platform id");
                 if (peer != 0 && kind != ActionKind.Ban) throw new FormatException(action + " takes no peer");
                 if (expect != null && peer == 0) throw new FormatException(action + " takes no expect without a peer");
             }
@@ -162,8 +177,9 @@ namespace MaiServer.Valheim.Base
 
         public bool Ok { get; }
         /// <summary>
-        /// Machine-readable: done; not_connected, someone_else (a kick found nobody,
-        /// or not the player meant); not_recognised, still_listed (the game's own
+        /// Machine-readable: done; not_connected, someone_else (a kick or trust found
+        /// nobody, or not the player meant); not_trustable (a connection with no
+        /// account the server can check); not_recognised, still_listed (the game's own
         /// check disagrees after the change); expired, invalid, off; failed (the
         /// game threw); interrupted (the server stopped mid-request: check the list).
         /// </summary>
@@ -195,14 +211,17 @@ namespace MaiServer.Valheim.Base
     /// <summary>A connection's ids: the platform id the game checks, and on crossplay the network account.</summary>
     internal sealed class PeerIdentity
     {
-        public PeerIdentity(string platformId, string networkId)
+        public PeerIdentity(string platformId, string networkId, string trustKey = "")
         {
             PlatformId = platformId;
             NetworkId = networkId;
+            TrustKey = trustKey;
         }
 
         public string PlatformId { get; }
         public string NetworkId { get; }
+        /// <summary>What trust would record for this connection (TrustKeys), or empty: a connection with no account the server can check.</summary>
+        public string TrustKey { get; }
 
         /// <summary>Is this who the host meant? The network id when both have one, since a crossplay player can change their platform id mid-session.</summary>
         /// <remarks>Never empty: Parse holds <c>expect</c> to a pattern, so an empty id here never matches.</remarks>
@@ -215,7 +234,8 @@ namespace MaiServer.Valheim.Base
         public static readonly TimeSpan MaxAhead = TimeSpan.FromMinutes(10);
 
         /// <summary>Carry out one request, or say why not. May throw where the game does; the caller answers that as failed.</summary>
-        public static Outcome Run(Request r, IServerActions game, DateTime utcNow)
+        /// <param name="trust">The trusted list, or null when trusted joins are not working: trust and untrust are then answered "off".</param>
+        public static Outcome Run(Request r, IServerActions game, DateTime utcNow, ITrustList? trust = null)
         {
             if (utcNow > r.Expires) return Outcome.Refused("expired", "the request expired before the server saw it");
             if (r.Expires - utcNow > MaxAhead) return Outcome.Refused("invalid", "the request expires too far ahead");
@@ -260,6 +280,26 @@ namespace MaiServer.Valheim.Base
                     if (r.Targets.Any(t => game.Listed(GameList.Admin, t)))
                         return Outcome.Refused("still_listed", "still admin: the list holds them in a form this could not remove");
                     return Outcome.Done(removed > 0 ? "no longer admin" : "was not admin");
+                }
+                case ActionKind.Trust:
+                {
+                    if (trust == null) return Outcome.Refused("off", "trusted joins are not working on this server");
+                    var on = game.IdentityOf(r.Peer);
+                    if (on == null) return Outcome.Refused("not_connected", "nobody is connected by that id now");
+                    if (on.TrustKey.Length == 0)
+                        return Outcome.Refused("not_trustable", "this connection has no account the server can check, so it cannot be trusted");
+                    // The account itself, never "a connection that also claims that id".
+                    if (r.Expect != on.TrustKey) return Outcome.Refused("someone_else", "that connection is someone else now");
+                    var added = trust.Add(on.TrustKey);
+                    return Outcome.Done(added ? "trusted" : "already trusted");
+                }
+                case ActionKind.Untrust:
+                {
+                    if (trust == null) return Outcome.Refused("off", "trusted joins are not working on this server");
+                    var removed = r.Targets.Count(trust.Remove);
+                    if (r.Targets.Any(trust.Contains))
+                        return Outcome.Refused("still_listed", "still trusted: the list could not be changed");
+                    return Outcome.Done(removed > 0 ? "no longer trusted" : "was not trusted");
                 }
                 default:
                     return Outcome.Refused("invalid", "an unknown action");

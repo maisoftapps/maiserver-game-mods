@@ -10,3 +10,4 @@ valheim_server_Data/Managed/System.dll
 valheim_server_Data/Managed/System.Core.dll
 valheim_server_Data/Managed/netstandard.dll
 BepInEx/core/BepInEx.dll
+BepInEx/core/0Harmony.dll

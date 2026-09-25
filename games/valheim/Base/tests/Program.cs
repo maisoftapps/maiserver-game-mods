@@ -42,6 +42,22 @@ var rosterTests = new (string Name, Action Body)[] {
         Check.Equal("", p.GetProperty("playerId").GetString());
         Check.Equal("2026-09-25T06:23:05Z", p.GetProperty("joinedAt").GetString());
         Check.Equal(false, p.GetProperty("admin").GetBoolean());
+        Check.Equal(false, p.GetProperty("trusted").GetBoolean());
+        Check.Equal(false, f.GetProperty("trust").GetBoolean());
+    }),
+
+    ("trust working, and a trusted player, are written, and a change to either at once", () =>
+    {
+        var r = new Roster(S(60)) { TrustWorking = true };
+        var f = Parse(r.Update(new[] { yorik }, S(0), t0));
+        Check.Equal(true, f.GetProperty("trust").GetBoolean());
+        r.Written();
+        var trusted = new PlayerSeen(111, "Yorik", yorik.PlatformId, false, yorik.NetworkId, 0, trusted: true);
+        Check.Equal(true, Only(Parse(r.Update(new[] { trusted }, S(1), t0))).GetProperty("trusted").GetBoolean());
+        r.Written();
+        r.TrustWorking = false;
+        Check.Equal(false, Parse(r.Update(new[] { trusted }, S(2), t0)).GetProperty("trust").GetBoolean());
+        Check.Equal(false, Parse(new Roster(S(60)) { TrustWorking = true }.Stopped(t0)).GetProperty("trust").GetBoolean());
     }),
 
     ("an admin is marked, and becoming one is written at once", () =>
@@ -209,4 +225,4 @@ var rosterTests = new (string Name, Action Body)[] {
     })
 };
 
-return Check.Run(rosterTests.Concat(RequestTests.All).ToArray());
+return Check.Run(rosterTests.Concat(RequestTests.All).Concat(TrustTests.All).ToArray());

@@ -21,14 +21,20 @@ namespace MaiServer.Valheim.Base
     /// admin, remove admin (RequestBox). Requests arrive as files in
     /// BepInEx/maiServer/requests, which players cannot write; each is carried out
     /// through the game's own lists, which the game saves as its console commands
-    /// would. Nothing is patched. AllowRequests switches the actions off.
+    /// would. AllowRequests switches the actions off.
+    ///
+    /// And trusted joins: a player the owner trusts joins without the password,
+    /// from the account they were trusted on (BepInEx/maiServer/trusted.txt, see
+    /// TrustGate). The only thing this mod patches (TrustPatch); if that cannot be
+    /// done on this build, trust is off and nothing else changes. TrustedJoins
+    /// switches it off.
     /// </summary>
     [BepInPlugin(Guid, DisplayName, Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.maiserver.valheim.base";
         public const string DisplayName = "maiServer Base";
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
 
         private const string ModName = "Base";
         private const string IssuesUrl = "https://maiserver.com";
@@ -41,9 +47,14 @@ namespace MaiServer.Valheim.Base
         private ConfigEntry<bool> _enabled = null!;
         private ConfigEntry<int> _writeEvery = null!;
         private ConfigEntry<bool> _allowRequests = null!;
+        private ConfigEntry<bool> _trustedJoins = null!;
         private Roster _roster = null!;
         private StatusFile _file = null!;
         private RequestBox _box = null!;
+        private TrustFile _trust = null!;
+        private TrustGate? _gate;
+        private bool _trustHooked;
+        private bool _trustReadWarned;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private float _nextLook;
         private bool _reporting;
@@ -71,15 +82,30 @@ namespace MaiServer.Valheim.Base
                     new AcceptableValueRange<int>(10, 3600)));
             _allowRequests = Config.Bind("General", "AllowRequests", true,
                 "On: your host's app can kick and ban players and make them admin, through files in BepInEx/maiServer/requests. Off: each request is answered as refused.");
+            _trustedJoins = Config.Bind("General", "TrustedJoins", true,
+                "On: players you trusted from your host's app join without the password, from the account they were trusted on. Off: everyone is asked for it.");
             _roster = new Roster(TimeSpan.FromSeconds(_writeEvery.Value));
             _file = new StatusFile(Paths.BepInExRootPath);
             _box = new RequestBox(Paths.BepInExRootPath);
+            _trust = new TrustFile(Paths.BepInExRootPath);
+            _gate = new TrustGate(_trust);
+            // Not through the guard: a build this cannot hook costs trusted joins only.
+            try
+            {
+                TrustPatch.Apply(_gate, Guid, _log.Info, _log.Warn);
+                _trustHooked = true;
+            }
+            catch (Exception e)
+            {
+                _log.Warn($"trusted joins off: this game build cannot be hooked: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
+            }
+            RefreshTrust();
 
             _live = new LiveConfig(Config, _log);
             _live.Reloaded += () =>
             {
                 _roster.WriteEvery = TimeSpan.FromSeconds(_writeEvery.Value);
-                _log.Applied($"settings {(_enabled.Value ? "on" : "off")}, written at least every {_writeEvery.Value} s, requests {(_allowRequests.Value ? "allowed" : "refused")}");
+                _log.Applied($"settings {(_enabled.Value ? "on" : "off")}, written at least every {_writeEvery.Value} s, requests {(_allowRequests.Value ? "allowed" : "refused")}, trusted joins {(_trustedJoins.Value ? "on" : "off")}");
             };
 
             var build = GameBridge.Build;
@@ -88,6 +114,8 @@ namespace MaiServer.Valheim.Base
                 _log.Untested(build, IssuesUrl);
             _log.Info("players: " + _file.Location);
             _log.Info("requests: " + _box.RequestsLocation + (_allowRequests.Value ? "" : " (refused: AllowRequests is off)"));
+            if (_trustHooked)
+                _log.Info($"trusted: {_trust.Location} ({_trust.Count} account(s))" + (_trustedJoins.Value ? "" : " (off: TrustedJoins is off)"));
             // A file left by a crash still says who was on then. Until the first
             // look, nobody is being reported. Only a warning if it fails: the looks
             // keep trying, and a disk that stays broken trips the guard there.
@@ -97,11 +125,18 @@ namespace MaiServer.Valheim.Base
 
         private void Update()
         {
-            if (_guard.Disabled || _live is null) return;
+            if (_guard.Disabled || _live is null)
+            {
+                // The mod is off: so is trust, whatever the setting says.
+                if (_gate != null) _gate.On = false;
+                if (_trustHooked) TrustPatch.Check();
+                return;
+            }
             _guard.Try("config reload", _live.Tick);
 
             if (Time.unscaledTime < _nextLook) return;
             _nextLook = Time.unscaledTime + (float)LookEvery.TotalSeconds;
+            RefreshTrust();
             _guard.Try("look", Look);
             // Never through the guard, whose disable is the whole mod's: see Requests.
             Requests();
@@ -113,7 +148,8 @@ namespace MaiServer.Valheim.Base
             if (_requestsStopped || !GameBridge.ServerReady) return;
             try
             {
-                _box.Process(_enabled.Value && _allowRequests.Value ? GameBridge.Actions : null, DateTime.UtcNow, _log.Info);
+                _box.Process(_enabled.Value && _allowRequests.Value ? GameBridge.Actions : null, DateTime.UtcNow, _log.Info,
+                    _gate is { On: true } ? _trust : null);
                 _requestFailures = 0;
             }
             catch (Exception e)
@@ -128,6 +164,29 @@ namespace MaiServer.Valheim.Base
                 _requestsStopped = true;
                 _log.Warn($"requests stopped until the server restarts: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
             }
+        }
+
+        /// <summary>
+        /// Trusted joins: on or off for the next join, the list re-read if it
+        /// changed, and the password never left blank. Outside the guard, like
+        /// requests: a list that cannot be read keeps the last one read.
+        /// </summary>
+        private void RefreshTrust()
+        {
+            if (!_trustHooked) return;
+            try
+            {
+                TrustPatch.Check();
+                _trust.Refresh();
+                _trustReadWarned = false;
+            }
+            catch (Exception e)
+            {
+                if (!_trustReadWarned)
+                    _log.Warn($"could not read {_trust.Location}, keeping the list read before: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
+                _trustReadWarned = true;
+            }
+            _gate!.On = !_guard.Disabled && _enabled.Value && _trustedJoins.Value;
         }
 
         private void OnDestroy()
@@ -168,7 +227,7 @@ namespace MaiServer.Valheim.Base
             {
                 failures++;
                 first ??= e;
-            });
+            }, _trust.Contains);
             if (failures > 0 && !_peerWarned)
             {
                 _peerWarned = true;
@@ -177,6 +236,8 @@ namespace MaiServer.Valheim.Base
             else if (failures == 0) _peerWarned = false;
 
             _roster.TakingRequests = _allowRequests.Value && !_requestsStopped;
+            // Trust and untrust come as requests: no requests, no way to use it.
+            _roster.TrustWorking = _gate is { On: true } && _roster.TakingRequests;
             var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow, failures);
             if (contents == null) return;
             _file.Write(contents);

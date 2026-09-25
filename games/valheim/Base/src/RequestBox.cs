@@ -47,7 +47,8 @@ namespace MaiServer.Valheim.Base
         /// switched off: each is answered "off", none carried out.
         /// </summary>
         /// <returns>How many requests were answered.</returns>
-        public int Process(IServerActions? game, DateTime utcNow, Action<string>? told = null)
+        /// <param name="trust">The trusted list, or null when trusted joins are not working.</param>
+        public int Process(IServerActions? game, DateTime utcNow, Action<string>? told = null, ITrustList? trust = null)
         {
             if (!Directory.Exists(_requests)) return 0;
             Directory.CreateDirectory(_results);
@@ -120,7 +121,7 @@ namespace MaiServer.Valheim.Base
                 {
                     outcome = game == null
                         ? Outcome.Refused("off", "requests are switched off in this mod's settings")
-                        : RequestRunner.Run(request, game, utcNow);
+                        : RequestRunner.Run(request, game, utcNow, trust);
                 }
                 catch (Exception e)
                 {

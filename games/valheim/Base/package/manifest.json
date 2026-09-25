@@ -1,8 +1,8 @@
 {
   "name": "Base",
-  "version_number": "0.2.0",
+  "version_number": "0.3.0",
   "website_url": "https://maiserver.com",
-  "description": "Who is on your server, in a file your host or tools can read, and kick, ban and admin from your host. Server only.",
+  "description": "Who is on your server, in a file your host or tools can read, kick, ban, admin and trusted joins from your host. Server only.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2350"
   ]

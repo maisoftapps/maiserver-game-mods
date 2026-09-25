@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Trusted joins: a player your host trusts joins without the password, from
+  the account they were trusted on (`BepInEx/maiServer/trusted.txt`). Requests
+  `trust` and `untrust`. `TrustedJoins` switches it off.
+- The one patch this mod makes, to the game's password check. A game build it
+  cannot patch turns trusted joins off and nothing else.
+- `status.json` gains `trust` (whether trusted joins are working), and each player `trusted`.
+
 ## 0.2.0
 
 - Player actions from your host: kick, ban, unban, make admin, remove admin,
