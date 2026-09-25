@@ -5,7 +5,7 @@
 - Player actions from your host: kick, ban, unban, make admin, remove admin,
   through request files in `BepInEx/maiServer/requests`, answered in
   `BepInEx/maiServer/results`. `AllowRequests` switches them off.
-- Each player in `status.json` gains `admin`.
+- `status.json` gains `requests` (whether requests are being carried out), and each player `admin`.
 - Tested on Valheim l-1.0.16.
 
 ## 0.1.0

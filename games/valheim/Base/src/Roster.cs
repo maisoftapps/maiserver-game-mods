@@ -88,6 +88,14 @@ namespace MaiServer.Valheim.Base
 
         public TimeSpan WriteEvery { get; set; }
 
+        /// <summary>
+        /// Whether this mod is carrying out the host's requests (kick, ban, admin)
+        /// right now: its version has them, they are allowed, and they have not
+        /// stopped. Written as "requests", so a host never waits on a mod that
+        /// will not answer.
+        /// </summary>
+        public bool TakingRequests { get; set; }
+
         /// <summary>Forget everyone: after the mod was switched off, or the server went away.</summary>
         public void Reset()
         {
@@ -128,7 +136,7 @@ namespace MaiServer.Valheim.Base
 
             // Everything the file says except the time: a change to any of it is due at once.
             var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))
-                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds;
+                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests;
             if (players == _lastPlayers && _lastWrite != null && now - _lastWrite.Value < WriteEvery) return null;
             _pendingPlayers = players;
             _pendingAt = now;
@@ -137,6 +145,7 @@ namespace MaiServer.Valheim.Base
                 ("at", Json.Str(at)),
                 ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
                 ("reporting", Json.Bool(true)),
+                ("requests", Json.Bool(TakingRequests)),
                 ("count", Json.Num(_on.Count)),
                 ("unreadable", Json.Num(unreadable)),
                 ("players", Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))));
@@ -148,6 +157,7 @@ namespace MaiServer.Valheim.Base
             ("at", Json.Str(Stamp(utc))),
             ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
             ("reporting", Json.Bool(false)),
+            ("requests", Json.Bool(false)),
             ("count", Json.Num(0)),
             ("unreadable", Json.Num(0)),
             ("players", Json.Arr(Array.Empty<string>())));

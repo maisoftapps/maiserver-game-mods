@@ -23,6 +23,7 @@ kick, ban and admin, asked for by your host the same way, through files.
   "at": "2026-09-25T06:23:05Z",
   "writeEverySeconds": 60,
   "reporting": true,
+  "requests": true,
   "count": 1,
   "unreadable": 0,
   "players": [
@@ -55,6 +56,8 @@ kick, ban and admin, asked for by your host the same way, through files.
 - `playerId` is the character's id (what tombstones and beds belong to), empty
   until they first spawn. `peer` is this connection; a reconnect gets a new one. Ids
   are strings, because they do not fit in a JavaScript number.
+- `requests` is true while the mod is carrying out your host's requests
+  (below): a host should not send one when it is false or absent.
 - `reporting` is false when the mod is switched off, the server has shut
   down, or it has only just started. An `at` older than `writeEverySeconds`
   plus a little means the file is stale: the server stopped without saying so.

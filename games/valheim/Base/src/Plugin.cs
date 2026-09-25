@@ -176,6 +176,7 @@ namespace MaiServer.Valheim.Base
             }
             else if (failures == 0) _peerWarned = false;
 
+            _roster.TakingRequests = _allowRequests.Value && !_requestsStopped;
             var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow, failures);
             if (contents == null) return;
             _file.Write(contents);

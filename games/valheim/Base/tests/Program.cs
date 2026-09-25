@@ -30,6 +30,7 @@ var rosterTests = new (string Name, Action Body)[] {
         Check.Equal(1, f.GetProperty("v").GetInt32());
         Check.Equal("2026-09-25T06:23:05Z", f.GetProperty("at").GetString());
         Check.Equal(true, f.GetProperty("reporting").GetBoolean());
+        Check.Equal(false, f.GetProperty("requests").GetBoolean());
         Check.Equal(1, f.GetProperty("count").GetInt32());
         var p = Only(f);
         Check.Equal("111", p.GetProperty("peer").GetString());
@@ -160,6 +161,17 @@ var rosterTests = new (string Name, Action Body)[] {
         r.WriteEvery = S(3600);
         var f = Parse(r.Update(new[] { yorik }, S(10), t0));
         Check.Equal(3600, f.GetProperty("writeEverySeconds").GetInt32());
+    }),
+
+    ("taking requests is stated, and a change to it is written at once", () =>
+    {
+        var r = new Roster(S(60));
+        r.Update(new[] { yorik }, S(0), t0);
+        r.Written();
+        r.TakingRequests = true;
+        Check.Equal(true, Parse(r.Update(new[] { yorik }, S(1), t0)).GetProperty("requests").GetBoolean());
+        var stopped = new Roster(S(60)) { TakingRequests = true };
+        Check.Equal(false, Parse(stopped.Stopped(t0)).GetProperty("requests").GetBoolean());
     }),
 
     ("stopped says so, with nobody listed", () =>
