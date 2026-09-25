@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A test plugin, never shipped: breaks a Valheim boot on purpose to exercise core-api's boot watchdog. -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>BootBreaker</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <BypassFrameworkInstallChecks>true</BypassFrameworkInstallChecks>
+    <FrameworkPathOverride>$(MSBuildThisFileDirectory)../../../refs/valheim</FrameworkPathOverride>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/mscorlib.dll" Private="false" />
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/System.dll" Private="false" />
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/System.Core.dll" Private="false" />
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/BepInEx.dll" Private="false" />
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/UnityEngine.dll" Private="false" />
+    <Reference Include="$(MSBuildThisFileDirectory)../../../refs/valheim/netstandard.dll" Private="false" />
+  </ItemGroup>
+</Project>
