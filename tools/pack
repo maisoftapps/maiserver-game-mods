@@ -34,7 +34,10 @@ desc=$(sed -nE 's/.*"description": *"([^"]*)".*/\1/p' "$pkg/manifest.json")
 file "$pkg/icon.png" | grep -q 'PNG image data, 256 x 256' || fail "icon.png must be a 256x256 PNG"
 
 assembly=$(sed -nE 's#.*<AssemblyName>([^<]+)</AssemblyName>.*#\1#p' "$csproj")
-dotnet build "$csproj" -c Release --nologo -v quiet
+# --no-incremental: an incremental build can stamp different debug info into
+# the DLL (same code, different bytes), and a package must be the same bytes
+# every time.
+dotnet build "$csproj" -c Release --nologo -v quiet --no-incremental
 dll="$dir/bin/Release/$assembly.dll"
 [[ -f "$dll" ]] || fail "build produced no $dll"
 
