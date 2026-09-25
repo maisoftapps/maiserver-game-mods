@@ -8,7 +8,6 @@
   "settings": {
     "General:Enabled": { "label": "Return to death point" },
     "General:TriggerEmote": { "label": "Emote that sends you back" },
-    "General:TimeLimitMinutes": { "label": "Time limit after dying (minutes)" },
     "General:OncePerDeath": { "label": "Once per death" },
     "General:FollowPortalRules": { "label": "Follow the world's portal rules" }
   }

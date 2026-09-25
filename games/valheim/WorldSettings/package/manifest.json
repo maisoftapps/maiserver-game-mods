@@ -1,6 +1,6 @@
 {
   "name": "WorldSettings",
-  "version_number": "0.1.0",
+  "version_number": "0.1.1",
   "website_url": "https://maiserver.com",
   "description": "Every world modifier as a live server setting: no build cost, carry weight, death penalty, raids and more. Server only, players install nothing, applies without a restart.",
   "dependencies": [

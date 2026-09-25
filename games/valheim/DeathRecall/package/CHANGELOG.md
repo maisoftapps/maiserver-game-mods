@@ -1,12 +1,27 @@
 # Changelog
 
+## 0.1.2
+
+- Goes to your tombstone, and only there: where your things are, already
+  settled on the ground. It is in the world, so it works after a server
+  restart and for deaths from before the mod was installed. Several
+  tombstones? Newest first; empty it and cry again for the next.
+- No time limit: a tombstone from before the server started only carries
+  game time, which sleeping fast-forwards, so a limit could not mean the same
+  thing for every death. The TimeLimitMinutes setting is gone.
+- Lands half a metre above the tombstone, as a portal does.
+- A refused teleport is given back after 10 seconds, not 30.
+- Checks at startup that the game still has the two messages it sends.
+- Stand still to cry: a cry started while moving is stopped by the game
+  before the server sees it.
+
 ## 0.1.1
 
 - Lands you where your body came to rest, not where you were when you died:
-  a death mid-air (knocked off a cliff, killed while gliding) no longer drops
-  you back into the air.
+  a death mid-air (knocked off a cliff) no longer drops you back into the air.
 - Follows the NoPortals world modifier as well as NoBossPortals. The setting
-  is now FollowPortalRules.
+  is now FollowPortalRules (renamed from FollowBossPortalRule, so an owner's
+  old value resets to the default, on). NoPortals worlds are now blocked.
 - A trip only counts once you arrive. If your game refused the teleport (it
   does for two seconds after spawning or using a portal), the trip is still
   yours and you are told to try again.

@@ -18,13 +18,15 @@ namespace MaiServer.Valheim.DeathRecall
         public float Y { get; }
         public float Z { get; }
 
-        /// <summary>Distance on the map, ignoring height.</summary>
-        public float FlatDistanceTo(Vec3 o)
+        public float DistanceTo(Vec3 o)
         {
             var dx = X - o.X;
+            var dy = Y - o.Y;
             var dz = Z - o.Z;
-            return (float)Math.Sqrt(dx * dx + dz * dz);
+            return (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
         }
+
+        public Vec3 Up(float by) => new Vec3(X, Y + by, Z);
 
         /// <summary>Map coordinates, as players read them: x and z. y is height.</summary>
         public override string ToString() =>
@@ -58,13 +60,27 @@ namespace MaiServer.Valheim.DeathRecall
         public Vec3 Position { get; }
     }
 
+    /// <summary>
+    /// A place a player died, with the world time it happened (ZNet.GetTime ticks,
+    /// the clock a tombstone stamps into s_timeOfDeath).
+    /// </summary>
+    internal sealed class DeathSpot
+    {
+        public DeathSpot(Vec3 position, long worldTicks)
+        {
+            Position = position;
+            WorldTicks = worldTicks;
+        }
+
+        public Vec3 Position { get; }
+        public long WorldTicks { get; }
+    }
+
     internal sealed class RecallRules
     {
         public bool Enabled { get; set; }
         /// <summary>Lower-cased emote name, as the game sends it.</summary>
         public string Trigger { get; set; } = "cry";
-        /// <summary>Zero means no limit.</summary>
-        public TimeSpan TimeLimit { get; set; } = TimeSpan.FromMinutes(10);
         public bool OncePerDeath { get; set; } = true;
         /// <summary>
         /// Set when the world's portal rules forbid a trip right now, to the reason
@@ -112,10 +128,11 @@ namespace MaiServer.Valheim.DeathRecall
     /// they died. Pure: the Plugin reads snapshots from the game and carries out
     /// the actions, so every rule here is tested without the game.
     ///
-    /// Deaths are tracked whether or not the feature is enabled (it changes nothing
-    /// by itself), so switching it on mid-session works for a death that already
-    /// happened. State is kept per player id, so it survives a reconnect, but not a
-    /// server restart.
+    /// The place to go back to is the player's newest tombstone, and nothing else;
+    /// see Decide. Deaths are also watched as they happen, whether or not the
+    /// feature is enabled (it changes nothing by itself), to explain a missing
+    /// tombstone. That is kept per player id,
+    /// so it survives a reconnect, but not a server restart.
     ///
     /// A trip only counts once the player is seen to arrive. The player's own game
     /// can refuse a teleport without saying so (Player.TeleportTo: for two seconds
@@ -124,27 +141,47 @@ namespace MaiServer.Valheim.DeathRecall
     /// </summary>
     internal sealed class Recall
     {
-        /// <summary>Close enough to the target, on the map, to call it arrived.</summary>
+        /// <summary>Close enough to the target to call it arrived.</summary>
         public const float ArrivedWithin = 10f;
-        /// <summary>A distant teleport waits for the area to load: at least 8 s, often more.</summary>
-        public static readonly TimeSpan ArriveTimeout = TimeSpan.FromSeconds(30);
+        /// <summary>
+        /// Player.UpdateTeleport pins the player to the target once its timer passes
+        /// 2 s, before the area has loaded, so the server sees them there about 2 s
+        /// after a teleport starts. Nothing by 10 s means the game refused it.
+        /// </summary>
+        public static readonly TimeSpan ArriveTimeout = TimeSpan.FromSeconds(10);
+        /// <summary>
+        /// Land a little above the tombstone, as a portal lands a player above its
+        /// target: a tombstone that settled into a slope would otherwise put the
+        /// player's feet under the surface.
+        /// </summary>
+        public const float LandAbove = 0.5f;
 
         private sealed class State
         {
             public string Body = "";
             public bool WasDead;
             public int EmoteBaseline;
+            // Whether this mod has seen the player die, to explain a missing tombstone.
             public bool HasDeath;
-            public Vec3 DeathAt;
-            public TimeSpan DiedAt;
-            public bool Used;
+            // The tombstone a trip was last used for, by its time of death.
+            public bool HasUsed;
+            public long UsedTicks;
+            // A trip on its way.
             public bool Pending;
             public TimeSpan SentAt;
+            public Vec3 Target;
+            public long TargetTicks;
         }
 
         private readonly Dictionary<long, State> _players = new Dictionary<long, State>();
 
-        public List<RecallAction> Tick(IEnumerable<PlayerSnapshot> players, RecallRules rules, TimeSpan now)
+        /// <param name="now">A steady clock, for the arrival timeout.</param>
+        /// <param name="newestTombstone">
+        /// The player's newest tombstone, or null. Only called when a player uses the
+        /// trigger emote, because finding it means looking through the world.
+        /// </param>
+        public List<RecallAction> Tick(IEnumerable<PlayerSnapshot> players, RecallRules rules, TimeSpan now,
+            Func<long, DeathSpot?> newestTombstone)
         {
             var actions = new List<RecallAction>();
             foreach (var p in players)
@@ -161,10 +198,12 @@ namespace MaiServer.Valheim.DeathRecall
                 if (st.Body != p.Body)
                 {
                     // A new body (a respawn, or a reconnect). Its emote counter starts
-                    // afresh. A trip in flight did not arrive in the old body.
+                    // afresh. A trip in flight did not arrive in the old body. A body
+                    // first seen already dead still counts as a death, quietly.
                     st.Body = p.Body;
                     st.EmoteBaseline = p.EmoteId;
-                    st.WasDead = false;
+                    st.WasDead = p.Dead;
+                    if (p.Dead) st.HasDeath = true;
                     if (st.Pending) GiveBack(p, st, actions);
                 }
 
@@ -173,26 +212,20 @@ namespace MaiServer.Valheim.DeathRecall
                     if (!st.WasDead)
                     {
                         st.HasDeath = true;
-                        st.DiedAt = now;
-                        st.Used = false;
                         st.Pending = false;
                         actions.Add(RecallAction.Log($"{p.Name} died at {p.Position}"));
                     }
-                    // Keep following the body until it is gone: it falls, or slides
-                    // down a slope, and settles where the tombstone is. The first dead
-                    // tick can be mid-air, and the teleport puts a player at exactly
-                    // the height it is given.
-                    st.DeathAt = p.Position;
                 }
                 st.WasDead = p.Dead;
 
                 if (st.Pending && !p.Dead)
                 {
-                    if (p.Position.FlatDistanceTo(st.DeathAt) <= ArrivedWithin)
+                    if (p.Position.DistanceTo(st.Target) <= ArrivedWithin)
                     {
                         st.Pending = false;
-                        st.Used = true;
-                        actions.Add(RecallAction.Arrived($"{p.Name} is back at {st.DeathAt}"));
+                        st.HasUsed = true;
+                        st.UsedTicks = st.TargetTicks;
+                        actions.Add(RecallAction.Arrived($"{p.Name} is back at {st.Target}"));
                     }
                     else if (now - st.SentAt > ArriveTimeout)
                     {
@@ -206,7 +239,7 @@ namespace MaiServer.Valheim.DeathRecall
                 if (!rules.Enabled || p.Dead || st.Pending) continue;
                 if (!string.Equals(p.Emote, rules.Trigger, StringComparison.OrdinalIgnoreCase)) continue;
 
-                actions.AddRange(Decide(p, st, rules, now));
+                actions.AddRange(Decide(p, st, rules, now, newestTombstone(p.PlayerId)));
             }
             return actions;
         }
@@ -218,22 +251,31 @@ namespace MaiServer.Valheim.DeathRecall
             actions.Add(RecallAction.Log($"{p.Name} did not arrive; the trip back is still theirs"));
         }
 
-        private static IEnumerable<RecallAction> Decide(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now)
+        private static IEnumerable<RecallAction> Decide(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now,
+            DeathSpot? tomb)
         {
-            // No death yet: say nothing. Plenty of players use the trigger emote
-            // just to use it.
-            if (!st.HasDeath) yield break;
-
-            if (rules.OncePerDeath && st.Used)
+            // Strictly the player's newest tombstone: the point is getting back to
+            // their things. It is in the world, so it survives a restart and covers
+            // deaths from before this mod was running, and it has come to rest, so
+            // the teleport (which lands at exactly the height it is given) puts them
+            // on the ground. The game removes a tombstone once it is emptied.
+            var death = tomb;
+            if (death == null)
             {
-                yield return RecallAction.Tell(p.PlayerId, "You have already gone back since you last died.");
+                // Plenty of players use the trigger emote just to use it: only speak
+                // up when there was a death to be confused about.
+                if (st.HasDeath)
+                    yield return RecallAction.Tell(p.PlayerId, "No tombstone to go back to: it has been emptied, or nothing was dropped.");
                 yield break;
             }
-            if (rules.TimeLimit > TimeSpan.Zero && now - st.DiedAt > rules.TimeLimit)
+
+            // No time limit, deliberately: a tombstone from before this mod was running
+            // only carries game time, which sleeping fast-forwards, so a limit would
+            // mean different things for different deaths. One trip per tombstone, and
+            // the game removing an emptied one, already bound it.
+            if (rules.OncePerDeath && st.HasUsed && st.UsedTicks == death.WorldTicks)
             {
-                var minutes = rules.TimeLimit.TotalMinutes;
-                yield return RecallAction.Tell(p.PlayerId,
-                    $"Too late: it has been more than {minutes:0} minute{(minutes == 1 ? "" : "s")} since you died.");
+                yield return RecallAction.Tell(p.PlayerId, "You have already gone back since you last died.");
                 yield break;
             }
             if (rules.BlockedBecause != null)
@@ -244,7 +286,9 @@ namespace MaiServer.Valheim.DeathRecall
 
             st.Pending = true;
             st.SentAt = now;
-            yield return RecallAction.Teleport(p.PlayerId, st.DeathAt, $"sending {p.Name} back to {st.DeathAt}");
+            st.Target = death.Position.Up(LandAbove);
+            st.TargetTicks = death.WorldTicks;
+            yield return RecallAction.Teleport(p.PlayerId, st.Target, $"sending {p.Name} back to {death.Position}");
             yield return RecallAction.Tell(p.PlayerId, "Taking you back to where you died.");
         }
     }

@@ -17,8 +17,8 @@ namespace MaiServer.Valheim.DeathRecall
     }
 
     /// <summary>
-    /// Lets a player go back to where they last died by using an emote (cry, by
-    /// default). Server only: the server watches each player's character, and asks
+    /// Lets a player go back to their tombstone, the bag of things they dropped when
+    /// they last died, by using an emote (cry, by default). Server only: the server watches each player's character, and asks
     /// the player's own game to teleport them with an RPC it already understands.
     /// See GameBridge.
     ///
@@ -29,7 +29,7 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.1.1";
+        public const string Version = "0.1.2";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -50,7 +50,6 @@ namespace MaiServer.Valheim.DeathRecall
 
         private ConfigEntry<bool> _enabled = null!;
         private ConfigEntry<TriggerEmote> _trigger = null!;
-        private ConfigEntry<int> _timeLimit = null!;
         private ConfigEntry<bool> _oncePerDeath = null!;
         private ConfigEntry<bool> _portalRules = null!;
 
@@ -67,16 +66,13 @@ namespace MaiServer.Valheim.DeathRecall
             GameBridge.Bind();
 
             _enabled = Config.Bind("General", "Enabled", false,
-                "On: a player can go back to where they last died by using the trigger emote. Off: nothing happens. " +
+                "On: a player can go back to their newest tombstone (where they dropped their things) by using the trigger emote. Off: nothing happens. " +
                 "The server cannot see what a player carries, so this ignores the portal rule about ore and metal: " +
                 "a player can use their trip back to carry metal out, or ore home.");
             _trigger = Config.Bind("General", "TriggerEmote", TriggerEmote.Cry,
-                "The emote that sends a player back to where they last died.");
-            _timeLimit = Config.Bind("General", "TimeLimitMinutes", 10,
-                new ConfigDescription("How long after dying a player can still go back, in minutes. 0 means no limit.",
-                    new AcceptableValueRange<int>(0, 1440)));
+                "The emote that sends a player back to their newest tombstone.");
             _oncePerDeath = Config.Bind("General", "OncePerDeath", true,
-                "On: one trip back per death. Off: as many trips as they like until they die again.");
+                "On: one trip back per tombstone. Off: as many trips as they like while it is there.");
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
                 "On: going back follows the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 
@@ -92,7 +88,7 @@ namespace MaiServer.Valheim.DeathRecall
             if (missing.Count > 0) _log.Warn("emotes not in this build, they will never trigger: " + string.Join(", ", missing));
 
             _log.Info(_enabled.Value
-                ? $"on: {_trigger.Value} sends a player back to where they died"
+                ? $"on: {_trigger.Value} sends a player back to their newest tombstone"
                 : "off: switch Enabled on to use it");
         }
 
@@ -104,7 +100,8 @@ namespace MaiServer.Valheim.DeathRecall
 
             if (Time.unscaledTime < _nextWatch) return;
             _nextWatch = Time.unscaledTime + (float)WatchEvery.TotalSeconds;
-            _guard.Try("watch", Watch);
+            // At 50 ms a tick, 60 failures in a row is three seconds of it.
+            _guard.Try("watch", Watch, failuresBeforeDisable: 60);
         }
 
         private void OnDestroy() => _live?.Dispose();
@@ -120,7 +117,6 @@ namespace MaiServer.Valheim.DeathRecall
             {
                 Enabled = _enabled.Value,
                 Trigger = _trigger.Value.ToString().ToLowerInvariant(),
-                TimeLimit = TimeSpan.FromMinutes(Math.Max(0, _timeLimit.Value)),
                 OncePerDeath = _oncePerDeath.Value,
                 BlockedBecause = _portalRules.Value ? GameBridge.PortalRuleBlocks() : null,
             };
@@ -128,7 +124,8 @@ namespace MaiServer.Valheim.DeathRecall
             var zdoOf = new Dictionary<long, ZDO>();
             foreach (var (snapshot, zdo) in players) zdoOf[snapshot.PlayerId] = zdo;
 
-            foreach (var action in _recall.Tick(players.Select(p => p.Snapshot), rules, _clock.Elapsed))
+            var actions = _recall.Tick(players.Select(p => p.Snapshot), rules, _clock.Elapsed, GameBridge.NewestTombstone);
+            foreach (var action in actions)
             {
                 switch (action.Kind)
                 {

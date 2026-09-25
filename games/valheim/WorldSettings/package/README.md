@@ -41,7 +41,7 @@ setting's description in the file says exactly what it does.
 The server log says what the mod did, one line per change:
 
 ```
-[maiServer.WorldSettings] ready 0.1.0 on Valheim l-1.0.15
+[maiServer.WorldSettings] ready 0.1.1 on Valheim l-1.0.15
 [maiServer.WorldSettings] applied: nobuildcost on
 [maiServer.WorldSettings] applied: nobuildcost back to the world's own setting (off)
 ```

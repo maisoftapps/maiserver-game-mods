@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using UnityEngine;
 
 namespace MaiServer.Valheim.DeathRecall
@@ -28,6 +29,10 @@ namespace MaiServer.Valheim.DeathRecall
     ///   rule about ore and metal cannot apply here.
     /// - Player.Awake registers "Message" (int type, string text, int amount),
     ///   which shows text on that player's screen.
+    /// - A tombstone is a ZDO of the prefab Player.m_tombstone. TombStone.Setup
+    ///   writes s_owner (the owner's player id) and TombStone.Awake stamps
+    ///   s_timeOfDeath with ZNet.GetTime() ticks the first time. It lives in the
+    ///   world save, and the game removes it once it is emptied.
     /// </summary>
     internal static class GameBridge
     {
@@ -49,9 +54,23 @@ namespace MaiServer.Valheim.DeathRecall
             _noPortals = Key("NoPortals");
             _noBossPortals = Key("NoBossPortals");
             _activeBosses = Key("activeBosses");
-            _ = ZDOVars.s_playerID + ZDOVars.s_playerName + ZDOVars.s_dead + ZDOVars.s_emoteID + ZDOVars.s_emote;
+            _ = ZDOVars.s_playerID + ZDOVars.s_playerName + ZDOVars.s_dead + ZDOVars.s_emoteID + ZDOVars.s_emote
+                + ZDOVars.s_owner + ZDOVars.s_timeOfDeath;
             if (typeof(ZNetPeer).GetField("m_characterID") == null)
                 throw new MissingFieldException("ZNetPeer.m_characterID not found in this game build");
+            if (typeof(ZDO).GetMethod("GetRotation", Type.EmptyTypes) == null)
+                throw new MissingMethodException("ZDO.GetRotation() not found in this game build");
+
+            // The two RPCs are handled on the player's own game, which would drop a
+            // call with the wrong arguments without a word. Check both handlers here,
+            // by the exact arguments this mod sends.
+            const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            if (typeof(Character).GetMethod("RPC_TeleportTo", any, null,
+                    new[] { typeof(long), typeof(Vector3), typeof(Quaternion), typeof(bool) }, null) == null)
+                throw new MissingMethodException("Character.RPC_TeleportTo(long, Vector3, Quaternion, bool) not found in this game build");
+            if (typeof(Player).GetMethod("RPC_Message", any, null,
+                    new[] { typeof(long), typeof(int), typeof(string), typeof(int) }, null) == null)
+                throw new MissingMethodException("Player.RPC_Message(long, int, string, int) not found in this game build");
         }
 
         /// <summary>The build as the game reports it, e.g. "l-1.0.15".</summary>
@@ -94,6 +113,38 @@ namespace MaiServer.Valheim.DeathRecall
             if (zs.GetGlobalKey(_noBossPortals) && zs.GetGlobalKey(_activeBosses, out float active) && active > 0f)
                 return "Not while a boss fight is on.";
             return null;
+        }
+
+        private static string? _tombstonePrefab;
+
+        /// <summary>
+        /// The player's newest tombstone, or null. Looks through every ZDO of the
+        /// tombstone prefab, so it is only called when a player uses the trigger.
+        /// The prefab is read from the Player prefab's own m_tombstone, not guessed.
+        /// </summary>
+        public static DeathSpot? NewestTombstone(long playerId)
+        {
+            if (_tombstonePrefab == null)
+            {
+                var player = ZNetScene.instance.GetPrefab("Player")?.GetComponent<Player>();
+                _tombstonePrefab = player?.m_tombstone?.name
+                    ?? throw new MissingFieldException("the Player prefab has no m_tombstone in this game build");
+            }
+
+            var zdos = new List<ZDO>();
+            var index = 0;
+            while (!ZDOMan.instance.GetAllZDOsWithPrefabIterative(_tombstonePrefab, zdos, ref index)) { }
+
+            DeathSpot? newest = null;
+            foreach (var zdo in zdos)
+            {
+                if (zdo.GetLong(ZDOVars.s_owner) != playerId) continue;
+                var ticks = zdo.GetLong(ZDOVars.s_timeOfDeath);
+                if (newest != null && ticks <= newest.WorldTicks) continue;
+                var pos = zdo.GetPosition();
+                newest = new DeathSpot(new Vec3(pos.x, pos.y, pos.z), ticks);
+            }
+            return newest;
         }
 
         public static void Teleport(ZDO player, Vec3 to) =>

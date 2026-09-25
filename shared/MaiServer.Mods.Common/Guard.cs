@@ -41,8 +41,13 @@ namespace MaiServer.Mods.Common
             }
         }
 
-        /// <summary>Runs steady-state work, tolerating the odd failure of this entry point.</summary>
-        public void Try(string what, Action work)
+        /// <summary>
+        /// Runs steady-state work, tolerating the odd failure of this entry point.
+        /// An entry point that runs very often passes a higher threshold, so the
+        /// disable still means "failing for seconds", not "one bad moment". One
+        /// warning per failing streak, not one per failure.
+        /// </summary>
+        public void Try(string what, Action work, int failuresBeforeDisable = FailuresBeforeDisable)
         {
             if (Disabled) return;
             try
@@ -54,9 +59,9 @@ namespace MaiServer.Mods.Common
             {
                 _consecutiveFailures.TryGetValue(what, out var n);
                 _consecutiveFailures[what] = ++n;
-                if (n >= FailuresBeforeDisable)
+                if (n >= failuresBeforeDisable)
                     Disable($"{what} failed {n} times in a row: {Describe(e)}");
-                else
+                else if (n == 1)
                     _log.Warn($"{what} failed, will retry: {Describe(e)}");
             }
         }

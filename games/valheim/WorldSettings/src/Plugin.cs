@@ -24,7 +24,7 @@ namespace MaiServer.Valheim.WorldSettings
     {
         public const string Guid = "com.maiserver.valheim.worldsettings";
         public const string DisplayName = "maiServer WorldSettings";
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.1";
 
         private const string ModName = "WorldSettings";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
