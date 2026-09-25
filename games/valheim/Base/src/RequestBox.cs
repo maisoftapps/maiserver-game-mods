@@ -49,7 +49,7 @@ namespace MaiServer.Valheim.Base
         /// <returns>How many requests were answered.</returns>
         /// <param name="trust">The trusted list, or null when there is none to change.</param>
         /// <param name="trusting">Trusted joins are working (trust is refused otherwise; untrust is not).</param>
-        public int Process(IServerActions? game, DateTime utcNow, Action<string>? told = null, ITrustList? trust = null, bool trusting = true)
+        public int Process(IServerActions? game, DateTime utcNow, Action<string>? told = null, ITrustList? trust = null, bool trusting = false)
         {
             if (!Directory.Exists(_requests)) return 0;
             Directory.CreateDirectory(_results);

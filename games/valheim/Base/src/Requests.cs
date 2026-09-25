@@ -236,7 +236,7 @@ namespace MaiServer.Valheim.Base
         /// <summary>Carry out one request, or say why not. May throw where the game does; the caller answers that as failed.</summary>
         /// <param name="trust">The trusted list, or null: trust and untrust are then answered "off".</param>
         /// <param name="trusting">Trusted joins are working. Off, trust is answered "off"; untrust still works, so an owner can always take someone off.</param>
-        public static Outcome Run(Request r, IServerActions game, DateTime utcNow, ITrustList? trust = null, bool trusting = true)
+        public static Outcome Run(Request r, IServerActions game, DateTime utcNow, ITrustList? trust = null, bool trusting = false)
         {
             if (utcNow > r.Expires) return Outcome.Refused("expired", "the request expired before the server saw it");
             if (r.Expires - utcNow > MaxAhead) return Outcome.Refused("invalid", "the request expires too far ahead");
@@ -258,12 +258,18 @@ namespace MaiServer.Valheim.Base
                     // same thing, now, and only if that connection is who was meant.
                     var on = r.Peer != 0 ? game.IdentityOf(r.Peer) : null;
                     var meant = on != null && (r.Expect != null ? on.Is(r.Expect) : r.Targets.Contains(on.PlatformId));
+                    var kicked = meant && game.Kick(r.Peer);
                     // A banned player is trusted no longer. On crossplay the ban is on a
                     // claimed id they can change; their trust is on their account, and
-                    // would otherwise let them past a new password.
-                    var untrusted = meant && trust != null && on!.TrustKey.Length > 0 && trust.Remove(on.TrustKey);
-                    var kicked = meant && game.Kick(r.Peer);
-                    return Outcome.Done((added ? "banned" : "already banned") + (kicked ? " and kicked" : "") + (untrusted ? ", no longer trusted" : ""));
+                    // would otherwise let them past a new password. After the kick, and
+                    // on its own: a list that cannot be written must not undo the rest.
+                    var trustNote = "";
+                    if (meant && trust != null && on!.TrustKey.Length > 0)
+                    {
+                        try { trustNote = trust.Remove(on.TrustKey) ? ", no longer trusted" : ""; }
+                        catch (Exception e) { trustNote = $"; could not take their trust: {e.GetType().Name}"; }
+                    }
+                    return Outcome.Done((added ? "banned" : "already banned") + (kicked ? " and kicked" : "") + trustNote);
                 }
                 case ActionKind.Unban:
                 {

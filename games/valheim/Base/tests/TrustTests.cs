@@ -49,7 +49,14 @@ internal static class TrustTests
         public bool Remove(string key) => Keys.Remove(key);
     }
 
-    private static Outcome Run(string text, Game g, ITrustList? trust) => RequestRunner.Run(RequestFormat.Parse(text), g, Now, trust);
+    private sealed class Broken : ITrustList
+    {
+        public bool Contains(string key) => true;
+        public bool Add(string key) => throw new IOException("disk full");
+        public bool Remove(string key) => throw new IOException("disk full");
+    }
+
+    private static Outcome Run(string text, Game g, ITrustList? trust) => RequestRunner.Run(RequestFormat.Parse(text), g, Now, trust, trusting: true);
 
     private sealed class Dir : IDisposable
     {
@@ -169,7 +176,7 @@ internal static class TrustTests
                 string Code(string id) => JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "maiServer", "results", id + ".json"))).RootElement.GetProperty("code").GetString()!;
                 var t = new Memory();
                 Drop("a", Req("trust", peer: "42", expect: Yorik));
-                box.Process(new Game(), Now, null, t);
+                box.Process(new Game(), Now, null, t, trusting: true);
                 Check.Equal("done", Code("a"));
                 Check.That(t.Contains(Yorik), "trusted");
                 Drop("b", Req("untrust", targets: new[] { Yorik }));
@@ -334,6 +341,22 @@ internal static class TrustTests
             t.Keys.Add("playfab/OTHER");
             Check.Equal("banned", Run(text, g, t).Detail);
             Check.That(t.Contains("playfab/OTHER"), "someone else keeps theirs");
+        }),
+
+        ("a trust list that cannot be written does not undo a ban's kick, and says so", () =>
+        {
+            var g = new Game();
+            var text = string.Join("\n", new[] { "v=1", "id=t1", "action=ban", "target=Steam_1", "peer=42", "expect=" + Yorik, "expires=2026-09-25T18:05:00Z", "end" }) + "\n";
+            var o = Run(text, g, new Broken());
+            Check.Equal("done", o.Code);
+            Check.Equal("banned and kicked; could not take their trust: IOException", o.Detail);
+            Check.Equal("kick 42", string.Join("|", g.Calls.Where(c => c.StartsWith("kick"))));
+        }),
+
+        ("trust is off unless the caller says trusted joins work", () =>
+        {
+            var t = new Memory();
+            Check.Equal("off", RequestRunner.Run(RequestFormat.Parse(Req("trust", peer: "42", expect: Yorik)), new Game(), Now, t).Code);
         }),
 
         ("with trusted joins off, untrust still works and trust does not", () =>
