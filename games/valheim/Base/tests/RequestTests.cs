@@ -33,7 +33,7 @@ internal static class RequestTests
     private sealed class FakeGame : IServerActions
     {
         public readonly List<string> Calls = new List<string>();
-        public readonly Dictionary<long, string> Connected = new Dictionary<long, string> { [42] = "Steam_1" };
+        public readonly Dictionary<long, PeerIdentity> Connected = new Dictionary<long, PeerIdentity> { [42] = new PeerIdentity("Steam_1", "playfab/A1") };
         public readonly Dictionary<GameList, HashSet<string>> Lists = new Dictionary<GameList, HashSet<string>>
         {
             [GameList.Banned] = new HashSet<string>(),
@@ -42,9 +42,10 @@ internal static class RequestTests
         public readonly HashSet<string> Unrecognised = new HashSet<string>();
         public readonly HashSet<string> Stuck = new HashSet<string>();
         public Exception? Throw;
-        public string? PlatformIdOf(long peer) => Connected.TryGetValue(peer, out var id) ? id : null;
+        public PeerIdentity? IdentityOf(long peer) => Connected.TryGetValue(peer, out var id) ? id : null;
         public bool Kick(long peer) { Calls.Add("kick " + peer); if (Throw != null) throw Throw; return Connected.Remove(peer); }
         public bool Add(GameList l, string t) { Calls.Add($"add {l} {t}"); return Lists[l].Add(t); }
+        public static PeerIdentity Id(string platformId, string networkId = "") => new PeerIdentity(platformId, networkId);
         public bool Remove(GameList l, string t) { Calls.Add($"remove {l} {t}"); return Lists[l].Remove(t) || Stuck.Contains(t); }
         public bool Listed(GameList l, string t) => !Unrecognised.Contains(t) && (Lists[l].Contains(t) || Stuck.Contains(t));
         public void SendAdminList() => Calls.Add("send admin list");
@@ -83,7 +84,9 @@ internal static class RequestTests
             Check.Equal("Steam_9", RequestFormat.Parse(Req("kick", peer: "5", expect: "Steam_9")).Expect);
             Check.Equal(-7L, b.Peer);
             Check.Equal("Steam_76561198073476969,Xbox_123", string.Join(",", b.Targets));
-            Check.Equal(ActionKind.Unadmin, RequestFormat.Parse(Req("unadmin", targets: new[] { "PlayFab_ABC123" })).Kind);
+            foreach (var ok in new[] { "Steam_1", "Xbox_1", "PlayStation_1", "Nintendo_1", "GameCenter_1" })
+                Check.Equal(ActionKind.Unadmin, RequestFormat.Parse(Req("unadmin", targets: new[] { ok })).Kind, ok);
+            Check.Equal("playfab/D0B1A0", RequestFormat.Parse(Req("ban", peer: "5", targets: new[] { "Steam_1" }, expect: "playfab/D0B1A0")).Expect);
             // Windows line ends are tolerated.
             Check.Equal(ActionKind.Kick, RequestFormat.Parse(Req("kick", peer: "5").Replace("\n", "\r\n")).Kind);
         }),
@@ -99,7 +102,7 @@ internal static class RequestTests
 
         ("nothing but a platform id can reach the game's lists", () =>
         {
-            foreach (var bad in new[] { "Steam_", "_123", "Steam_123 456", "Steam_1;x", "../Steam_1", "Steam_1\rSteam_2", "Steam__1", "7656119807347696", "Steam_" + new string('1', 65) })
+            foreach (var bad in new[] { "Steam_", "_123", "Steam_123 456", "Steam_1;x", "../Steam_1", "Steam_1\rSteam_2", "Steam__1", "7656119807347696", "Steam_" + new string('1', 65), "Foo_1", "steam_1", "V_7656", "PlayFab_1", "XboxOne_1" })
                 Check.Equal("a target that is not a platform id", Refusal(Req("ban", targets: new[] { bad })), bad);
         }),
 
@@ -124,8 +127,9 @@ internal static class RequestTests
             Check.Equal("a key given twice: action", Refusal(Req("kick", peer: "5", extra: "action=ban\n")));
             Check.Equal("a line that is not key=value", Refusal(Req("kick", peer: "5", extra: "hello\n")));
             Check.Equal("a line that is not key=value", Refusal("=1\n" + Req("kick", peer: "5")));
-            Check.Equal("an expect that is not a platform id", Refusal(Req("kick", peer: "5", expect: "bob")));
-            Check.Equal("ban takes no expect", Refusal(Req("ban", targets: new[] { "Steam_1" }, expect: "Steam_1")));
+            Check.Equal("an expect that is not a platform or network id", Refusal(Req("kick", peer: "5", expect: "bob")));
+            Check.Equal("an expect that is not a platform or network id", Refusal(Req("kick", peer: "5", expect: "playfab/a b")));
+            Check.Equal("ban takes no expect without a peer", Refusal(Req("ban", targets: new[] { "Steam_1" }, expect: "Steam_1")));
         }),
 
         ("an expired request is refused, and so is one valid too far ahead; the game is not touched", () =>
@@ -138,7 +142,7 @@ internal static class RequestTests
             Check.Equal(0, g.Calls.Count);
             // The last second still counts, and so does exactly ten minutes ahead.
             Check.Equal("done", Run(Req("kick", peer: "42", expires: "2026-09-25T18:10:00Z"), g).Code);
-            g.Connected[42] = "Steam_1";
+            g.Connected[42] = FakeGame.Id("Steam_1");
             Check.Equal("done", Run(Req("kick", peer: "42"), g, new DateTime(2026, 9, 25, 18, 5, 0, DateTimeKind.Utc)).Code);
         }),
 
@@ -146,7 +150,13 @@ internal static class RequestTests
         {
             var g = new FakeGame();
             Check.Equal("someone_else", Run(Req("kick", peer: "42", expect: "Steam_2"), g).Code);
+            Check.Equal("someone_else", Run(Req("kick", peer: "42", expect: "playfab/B2"), g).Code);
             Check.Equal(0, g.Calls.Count);
+            // By network account: a crossplay player who changed their claimed id is still who was meant.
+            g.Connected[42] = FakeGame.Id("Steam_9", "playfab/A1");
+            Check.Equal("kicked", Run(Req("kick", peer: "42", expect: "playfab/A1"), g).Detail);
+            g.Connected[42] = FakeGame.Id("Steam_1", "playfab/A1");
+            g.Calls.Clear();
             Check.Equal("kicked", Run(Req("kick", peer: "42", expect: "Steam_1"), g).Detail);
             var gone = Run(Req("kick", peer: "42"), g);
             Check.Equal("not_connected", gone.Code);
@@ -157,7 +167,7 @@ internal static class RequestTests
         ("ban lists every id, and kicks the connection now only if it is one of them", () =>
         {
             var g = new FakeGame();
-            g.Connected[7] = "Xbox_9";
+            g.Connected[7] = FakeGame.Id("Xbox_9", "playfab/C3");
             var o = Run(Req("ban", peer: "42", targets: new[] { "Steam_1", "Xbox_2" }), g);
             Check.Equal("add Banned Steam_1|add Banned Xbox_2|kick 42", string.Join("|", g.Calls));
             Check.Equal("banned and kicked", o.Detail);
@@ -165,20 +175,25 @@ internal static class RequestTests
             g.Calls.Clear();
             Check.Equal("banned", Run(Req("ban", peer: "7", targets: new[] { "Steam_3" }), g).Detail);
             Check.That(!g.Calls.Contains("kick 7"), "Xbox_9 was not the one banned");
+            // Named by network account, a ban kicks the one meant whatever id they claim now.
+            Check.Equal("banned and kicked", Run(Req("ban", peer: "7", targets: new[] { "Steam_4" }, expect: "playfab/C3"), g).Detail);
             Check.Equal("already banned", Run(Req("ban", targets: new[] { "Steam_1" }), g).Detail);
             Check.Equal("unbanned", Run(Req("unban", targets: new[] { "Xbox_2" }), g).Detail);
             Check.Equal("was not banned", Run(Req("unban", targets: new[] { "Xbox_2" }), g).Detail);
         }),
 
-        ("the game's own check decides: an id it does not recognise is not banned or admin", () =>
+        ("the game's own check decides: all or nothing, and what was added is taken back", () =>
         {
             var g = new FakeGame();
-            g.Unrecognised.Add("Foo_1");
-            var ban = Run(Req("ban", peer: "42", targets: new[] { "Foo_1" }), g);
+            g.Unrecognised.Add("Xbox_7");
+            var ban = Run(Req("ban", peer: "42", targets: new[] { "Steam_1", "Xbox_7" }), g);
             Check.Equal("not_recognised", ban.Code);
             Check.Equal(false, ban.Ok);
             Check.That(!g.Calls.Contains("kick 42"), "no kick on a ban that does not hold");
-            Check.Equal("not_recognised", Run(Req("admin", targets: new[] { "Foo_1" }), g).Code);
+            Check.That(g.Lists[GameList.Banned].Count == 0, "Steam_1 taken back: " + string.Join(",", g.Lists[GameList.Banned]));
+            g.Lists[GameList.Admin].Add("Steam_5");
+            Check.Equal("not_recognised", Run(Req("admin", targets: new[] { "Steam_5", "Xbox_7" }), g).Code);
+            Check.That(g.Lists[GameList.Admin].Contains("Steam_5"), "an admin who was already there stays");
         }),
 
         ("an unban or admin removal the game still sees through another form says so", () =>
@@ -226,7 +241,7 @@ internal static class RequestTests
             b.Drop("r1", Req("kick", peer: "42"));
             b.It.Process(g, Now);
             var again = b.Drop("r1", Req("kick", peer: "42"));
-            g.Connected[42] = "Steam_1";
+            g.Connected[42] = FakeGame.Id("Steam_1");
             Check.Equal(0, b.It.Process(g, Now));
             Check.That(!File.Exists(again), "the repeat is removed");
             Check.Equal("kick 42", string.Join("|", g.Calls));
@@ -271,7 +286,7 @@ internal static class RequestTests
             using var b = new Box();
             var g = new FakeGame();
             // Written in reverse name order: arrival decides, not the name.
-            for (var i = 0; i < 10; i++) { g.Connected[100 + i] = "Steam_1"; b.Drop("r" + i, Req("kick", id: "r" + i, peer: (100 + i).ToString()), Now.AddSeconds(-100 - i)); }
+            for (var i = 0; i < 10; i++) { g.Connected[100 + i] = FakeGame.Id("Steam_1"); b.Drop("r" + i, Req("kick", id: "r" + i, peer: (100 + i).ToString()), Now.AddSeconds(-100 - i)); }
             File.WriteAllText(Path.Combine(b.Requests, "notes.txt"), "hi");
             Check.Equal(RequestBox.MaxPerLook, b.It.Process(g, Now));
             Check.Equal("kick 109|kick 108|kick 107|kick 106|kick 105|kick 104|kick 103|kick 102", string.Join("|", g.Calls));
@@ -345,6 +360,23 @@ internal static class RequestTests
             File.SetLastWriteTimeUtc(tmp, Now - RequestBox.KeepResults - TimeSpan.FromSeconds(1));
             b.It.Process(new FakeGame(), Now);
             Check.That(!File.Exists(tmp), "pruned");
+        }),
+        ("a claimed request already answered is only cleared: a real answer is never overwritten", () =>
+        {
+            using var b = new Box();
+            var g = new FakeGame();
+            b.Drop("r1", Req("kick", peer: "42"));
+            b.It.Process(g, Now);
+            File.WriteAllText(Path.Combine(b.Requests, "r1.run"), Req("kick", peer: "42"));
+            b.It.Process(g, Now);
+            Check.Equal("done", b.Result("r1").GetProperty("code").GetString());
+            Check.That(!File.Exists(Path.Combine(b.Requests, "r1.run")), "cleared");
+        }),
+
+        ("the game's exception message is one line in the answer and the log", () =>
+        {
+            Check.Equal("a b c", RequestBox.OneLine("a\nb\u2028c"));
+            Check.Equal(300, RequestBox.OneLine(new string('x', 400)).Length);
         }),
     };
 }

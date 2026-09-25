@@ -122,9 +122,11 @@ namespace MaiServer.Valheim.Base
                 // answer. This is the folder itself failing (a full disk, say):
                 // stop taking requests, and never the player list, which the guard
                 // would do by switching the whole mod off.
-                if (++_requestFailures < 5) return;
+                if (++_requestFailures == 1)
+                    _log.Warn($"could not handle the requests folder, trying again: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
+                if (_requestFailures < 5) return;
                 _requestsStopped = true;
-                _log.Warn($"requests stopped until the server restarts: {e.GetType().Name}: {e.Message}");
+                _log.Warn($"requests stopped until the server restarts: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
             }
         }
 

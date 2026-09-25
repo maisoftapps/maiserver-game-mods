@@ -56,9 +56,11 @@ namespace MaiServer.Valheim.Base
             foreach (var run in Directory.GetFiles(_requests, "*.run"))
             {
                 var stem = Path.GetFileNameWithoutExtension(run);
-                if (!RequestFormat.IdPattern.IsMatch(stem))
+                // Not one this box claimed; or answered already, and only the
+                // request's delete was lost: never overwrite a real answer.
+                if (!RequestFormat.IdPattern.IsMatch(stem) || File.Exists(ResultPath(stem)))
                 {
-                    File.Delete(run); // not one this box claimed
+                    File.Delete(run);
                     continue;
                 }
                 Answer(run, stem, Outcome.Refused("interrupted", "the server stopped while carrying this out: check the list before asking again"), utcNow);
@@ -123,7 +125,7 @@ namespace MaiServer.Valheim.Base
                 catch (Exception e)
                 {
                     var cause = e is TargetInvocationException { InnerException: { } inner } ? inner : e;
-                    outcome = Outcome.Refused("failed", $"the game refused: {cause.GetType().Name}: {cause.Message}");
+                    outcome = Outcome.Refused("failed", $"the game refused: {cause.GetType().Name}: {OneLine(cause.Message)}");
                 }
                 Answer(claimed, request.Id, outcome, utcNow);
                 told?.Invoke($"request {request.Id}: {request.Kind.ToString().ToLowerInvariant()}"
@@ -137,6 +139,10 @@ namespace MaiServer.Valheim.Base
         }
 
         private string ResultPath(string id) => Path.Combine(_results, id + ".json");
+
+        /// <summary>The game's messages go to the log too: one line each.</summary>
+        internal static string OneLine(string s) =>
+            new string(s.Take(300).Select(c => char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c).ToArray());
 
         private void Answer(string requestPath, string id, Outcome o, DateTime utcNow)
         {

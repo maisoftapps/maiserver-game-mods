@@ -28,7 +28,7 @@ namespace MaiServer.Valheim.Base
         public ActionKind Kind { get; }
         /// <summary>The connection to kick (status.json's "peer"), or 0.</summary>
         public long Peer { get; }
-        /// <summary>For a kick: the platform id the host saw on that connection. Someone else there now is not kicked.</summary>
+        /// <summary>With a peer: who the host saw on that connection, by network id ("playfab/…") or platform id. Someone else there now is not kicked.</summary>
         public string? Expect { get; }
         /// <summary>Platform ids for the game's ban or admin list, as those lists hold them ("Steam_7656…").</summary>
         public IReadOnlyList<string> Targets { get; }
@@ -51,8 +51,8 @@ namespace MaiServer.Valheim.Base
     ///   v=1
     ///   id=r_0a1b2c
     ///   action=ban
-    ///   peer=4417228871230       (kick: required; ban: optional, kicked at once if it is a target)
-    ///   expect=Steam_76561198…   (kick: optional, the id the host saw on that peer)
+    ///   peer=4417228871230       (kick: required; ban: optional, kicked at once if it is who was meant)
+    ///   expect=playfab/D0B1…     (with a peer: who the host saw on it, its network or platform id)
     ///   target=Steam_76561198…   (ban, unban, admin, unadmin: 1 to 4 lines)
     ///   expires=2026-09-25T18:05:00Z
     ///   end
@@ -63,10 +63,15 @@ namespace MaiServer.Valheim.Base
         public const int MaxTargets = 4;
 
         public static readonly Regex IdPattern = new Regex("^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
-        // "Steam_7656…", "Xbox_…": a platform, one underscore, an id. Nothing else
-        // may reach the game's list files. Whether the game recognises the id is
-        // checked after the change, by the game itself (RequestRunner).
-        private static readonly Regex TargetPattern = new Regex("^[A-Za-z]{1,16}_[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant);
+        // "Steam_7656…", "Xbox_…": one of the game's own platform names
+        // (Splatform.PlatformUserID, l-1.0.16), one underscore, an id; the form
+        // PlatformUserID.ToString() writes and the game's lists match. Nothing else
+        // may reach the game's list files: the game would read "Foo_1" as a platform
+        // of its own and match nobody, so a ban on it would do nothing.
+        private static readonly Regex TargetPattern = new Regex("^(Steam|Xbox|PlayStation|Nintendo|GameCenter)_[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant);
+        // The PlayFab account a crossplay connection came in on (status.json's
+        // networkId): the player's game cannot choose it, unlike its platform id.
+        private static readonly Regex NetworkIdPattern = new Regex("^playfab/[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant);
         private static readonly Regex PeerPattern = new Regex("^-?[0-9]{1,19}$", RegexOptions.CultureInvariant);
         private static readonly string[] Keys = { "v", "id", "action", "peer", "expect", "expires" };
 
@@ -125,7 +130,8 @@ namespace MaiServer.Valheim.Base
                     throw new FormatException("a peer that is not a connection id");
             }
             values.TryGetValue("expect", out var expect);
-            if (expect != null && !TargetPattern.IsMatch(expect)) throw new FormatException("an expect that is not a platform id");
+            if (expect != null && !TargetPattern.IsMatch(expect) && !NetworkIdPattern.IsMatch(expect))
+                throw new FormatException("an expect that is not a platform or network id");
 
             if (kind == ActionKind.Kick)
             {
@@ -137,7 +143,7 @@ namespace MaiServer.Valheim.Base
                 if (targets.Count == 0) throw new FormatException(action + " without a target");
                 if (targets.Count > MaxTargets) throw new FormatException("more than " + MaxTargets + " targets");
                 if (peer != 0 && kind != ActionKind.Ban) throw new FormatException(action + " takes no peer");
-                if (expect != null) throw new FormatException(action + " takes no expect");
+                if (expect != null && peer == 0) throw new FormatException(action + " takes no expect without a peer");
             }
 
             return new Request(id, kind, peer, expect, targets, expires);
@@ -172,11 +178,11 @@ namespace MaiServer.Valheim.Base
     /// <summary>What the game can be asked to do. The real one is GameBridge's; tests pass their own.</summary>
     internal interface IServerActions
     {
-        /// <summary>The platform id on this connection, as status.json writes it; null when nobody is connected by that id.</summary>
-        string? PlatformIdOf(long peer);
+        /// <summary>Who is on this connection, as status.json writes them; null when nobody is connected by that id.</summary>
+        PeerIdentity? IdentityOf(long peer);
         /// <summary>Kick this connection. False when nobody is connected by that id.</summary>
         bool Kick(long peer);
-        /// <summary>Add to one of the game's lists (the game saves its file). False when it was already there.</summary>
+        /// <summary>Add to one of the game's lists (the game reloads and saves its file). False when it was already there.</summary>
         bool Add(GameList list, string target);
         /// <summary>Take every form of this id off one of the game's lists. False when none was there.</summary>
         bool Remove(GameList list, string target);
@@ -184,6 +190,23 @@ namespace MaiServer.Valheim.Base
         bool Listed(GameList list, string target);
         /// <summary>Tell every connected game the current admin list, so a change counts without a rejoin.</summary>
         void SendAdminList();
+    }
+
+    /// <summary>A connection's ids: the platform id the game checks, and on crossplay the network account.</summary>
+    internal sealed class PeerIdentity
+    {
+        public PeerIdentity(string platformId, string networkId)
+        {
+            PlatformId = platformId;
+            NetworkId = networkId;
+        }
+
+        public string PlatformId { get; }
+        public string NetworkId { get; }
+
+        /// <summary>Is this who the host meant? The network id when both have one, since a crossplay player can change their platform id mid-session.</summary>
+        /// <remarks>Never empty: Parse holds <c>expect</c> to a pattern, so an empty id here never matches.</remarks>
+        public bool Is(string expect) => expect == NetworkId || expect == PlatformId;
     }
 
     internal static class RequestRunner
@@ -200,22 +223,22 @@ namespace MaiServer.Valheim.Base
             {
                 case ActionKind.Kick:
                 {
-                    var on = game.PlatformIdOf(r.Peer);
+                    var on = game.IdentityOf(r.Peer);
                     if (on == null) return Outcome.Refused("not_connected", "nobody is connected by that id now");
-                    if (r.Expect != null && on != r.Expect) return Outcome.Refused("someone_else", "that connection is someone else now");
+                    if (r.Expect != null && !on.Is(r.Expect)) return Outcome.Refused("someone_else", "that connection is someone else now");
                     game.Kick(r.Peer);
                     return Outcome.Done("kicked");
                 }
                 case ActionKind.Ban:
                 {
-                    var added = r.Targets.Count(t => game.Add(GameList.Banned, t));
-                    if (r.Targets.Any(t => !game.Listed(GameList.Banned, t)))
-                        return Outcome.Refused("not_recognised", "the game does not recognise that id, so it would not stop them");
+                    var added = AddAll(GameList.Banned, r, game, out var refusal);
+                    if (refusal != null) return refusal;
                     // The game also kicks anyone on its ban list every 5 s; this is the
-                    // same thing, now, and only if that connection is one of the ids.
-                    var on = r.Peer != 0 ? game.PlatformIdOf(r.Peer) : null;
-                    var kicked = on != null && r.Targets.Contains(on) && game.Kick(r.Peer);
-                    return Outcome.Done((added > 0 ? "banned" : "already banned") + (kicked ? " and kicked" : ""));
+                    // same thing, now, and only if that connection is who was meant.
+                    var on = r.Peer != 0 ? game.IdentityOf(r.Peer) : null;
+                    var meant = on != null && (r.Expect != null ? on.Is(r.Expect) : r.Targets.Contains(on.PlatformId));
+                    var kicked = meant && game.Kick(r.Peer);
+                    return Outcome.Done((added ? "banned" : "already banned") + (kicked ? " and kicked" : ""));
                 }
                 case ActionKind.Unban:
                 {
@@ -226,11 +249,9 @@ namespace MaiServer.Valheim.Base
                 }
                 case ActionKind.Admin:
                 {
-                    var added = r.Targets.Count(t => game.Add(GameList.Admin, t));
+                    var added = AddAll(GameList.Admin, r, game, out var refusal);
                     game.SendAdminList();
-                    if (r.Targets.Any(t => !game.Listed(GameList.Admin, t)))
-                        return Outcome.Refused("not_recognised", "the game does not recognise that id, so it would not make them admin");
-                    return Outcome.Done(added > 0 ? "made admin" : "already admin");
+                    return refusal ?? Outcome.Done(added ? "made admin" : "already admin");
                 }
                 case ActionKind.Unadmin:
                 {
@@ -243,6 +264,20 @@ namespace MaiServer.Valheim.Base
                 default:
                     return Outcome.Refused("invalid", "an unknown action");
             }
+        }
+
+        /// <summary>
+        /// Add every target, then ask the game whether each counts. If one does not,
+        /// take back what this request added (all or nothing) and refuse.
+        /// </summary>
+        private static bool AddAll(GameList list, Request r, IServerActions game, out Outcome? refusal)
+        {
+            var added = r.Targets.Where(t => game.Add(list, t)).ToList();
+            refusal = null;
+            if (r.Targets.All(t => game.Listed(list, t))) return added.Count > 0;
+            foreach (var t in added) game.Remove(list, t);
+            refusal = Outcome.Refused("not_recognised", "the game does not recognise that id, so it would do nothing: nothing was changed");
+            return false;
         }
     }
 }

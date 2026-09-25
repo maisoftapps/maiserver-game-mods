@@ -95,10 +95,14 @@ namespace MaiServer.Valheim.Base
             private static SyncedList List(GameList which) =>
                 (SyncedList)(which == GameList.Admin ? _adminList : _bannedList)!.GetValue(ZNet.instance);
 
-            public string? PlatformIdOf(long peer)
+            // Only the socket's ids: a kick must not fail because a character
+            // lookup (which Read also does) threw for this one peer.
+            public PeerIdentity? IdentityOf(long peer)
             {
                 var p = ZNet.instance.GetPeer(peer);
-                return p == null || p.m_uid == 0 ? null : Read(p).PlatformId;
+                if (p == null || p.m_uid == 0) return null;
+                var (platformId, networkId) = IdsOf(p.m_socket);
+                return new PeerIdentity(platformId, networkId);
             }
 
             public bool Kick(long peer)
@@ -109,13 +113,15 @@ namespace MaiServer.Valheim.Base
                 return true;
             }
 
-            // Add loads the file fresh and skips an id already there in this form;
-            // Listed (the game's own check) then says whether it counts.
+            // Always through SyncedList.Add, which reloads the file first and skips
+            // an exact copy: the list in memory can be 10 s behind a hand edit.
+            // Listed (the game's own check) then says whether it counts; the
+            // pre-check only picks the wording.
             public bool Add(GameList which, string target)
             {
-                if (Listed(which, target)) return false;
+                var was = Listed(which, target);
                 List(which).Add(target);
-                return true;
+                return !was;
             }
 
             // Remove loads the file fresh and takes one copy; a hand-edited list can
@@ -191,10 +197,25 @@ namespace MaiServer.Valheim.Base
             var socket = peer.m_socket;
             var steam = socket is ZSteamSocket;
             var playfab = socket is ZPlayFabSocket;
+            var (host, networkId) = IdsOf(socket);
+            // As the game decides it for this connection's server commands: by the
+            // id its socket reports, which on crossplay is the player's own claim.
+            var admin = (steam || playfab) && ZNet.instance.IsAdmin(socket!.GetHostName() ?? "");
+            return new PlayerSeen(peer.m_uid, peer.m_playerName ?? "", host,
+                // RPC_PeerInfo verifies a Steam session ticket against a Steam
+                // socket's id; a crossplay server listens on PlayFab alone.
+                steam, networkId, PlayerIdOf(peer), admin);
+        }
+
+        /// <summary>The platform id (as the game's lists hold it) and network id of a connection's socket.</summary>
+        private static (string PlatformId, string NetworkId) IdsOf(ISocket? socket)
+        {
+            var steam = socket is ZSteamSocket;
+            var playfab = socket is ZPlayFabSocket;
             // ZSteamSocket.GetHostName is the bare SteamID; a crossplay server says
             // "Steam_…" for the same person. The game treats both as one
             // (ZNet.ListContainsId), so one form here. Any other socket type (none
-            // listens on a server in l-1.0.15) could answer with an address, which
+            // listens on a server in l-1.0.16) could answer with an address, which
             // is not ours to write down.
             var host = steam || playfab ? socket!.GetHostName() ?? "" : "";
             if (steam && host.Length > 0 && !host.StartsWith("Steam_", StringComparison.Ordinal)) host = "Steam_" + host;
@@ -203,13 +224,7 @@ namespace MaiServer.Valheim.Base
             // client-sent m_playfabId.
             var endpoint = playfab ? socket!.GetEndPointString() ?? "" : "";
             var networkId = endpoint.StartsWith("playfab/", StringComparison.Ordinal) && endpoint.Length > "playfab/".Length ? endpoint : "";
-            // As the game decides it for this connection's server commands: by the
-            // id its socket reports, which on crossplay is the player's own claim.
-            var admin = (steam || playfab) && ZNet.instance.IsAdmin(socket!.GetHostName() ?? "");
-            return new PlayerSeen(peer.m_uid, peer.m_playerName ?? "", host,
-                // RPC_PeerInfo verifies a Steam session ticket against a Steam
-                // socket's id; a crossplay server listens on PlayFab alone.
-                steam, networkId, PlayerIdOf(peer), admin);
+            return (host, networkId);
         }
 
         /// <summary>

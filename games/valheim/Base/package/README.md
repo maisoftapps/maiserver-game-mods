@@ -81,18 +81,21 @@ end
 ```
 
 - `action` is `kick`, `ban`, `unban`, `admin` or `unadmin`.
-- `kick` takes a `peer` (from the status file) and optionally `expect`, the
-  `platformId` the host saw on it: if someone else holds that connection now,
+- `kick` takes a `peer` (from the status file) and optionally `expect`: who
+  the host saw on it, by `networkId` (`playfab/…`, which a crossplay player
+  cannot change) or `platformId`. If someone else holds that connection now,
   nobody is kicked. The others take one to four `target` lines: platform ids,
-  as the game's lists hold them. `ban` may also take a `peer`, kicked at once
-  if its id is one of the targets; the game itself kicks anyone on its ban
-  list within 5 seconds anyway.
+  as the game's lists hold them. `ban` may also take a `peer` (and `expect`),
+  kicked at once if it is who was meant; the game itself kicks anyone on its
+  ban list within 5 seconds anyway.
 - `end` must be the last line: a file read before it has all arrived is
   never taken for a shorter request.
 - `id` is letters, digits, `-` and `_` (at most 64), unique per request, and
   must match the file name. A file named otherwise is removed unanswered. A
-  target must look like `Platform_id`: nothing else can reach the game's
-  lists, where a line break would add an entry.
+  target must be one of the game's own platforms, `Steam_…`, `Xbox_…`,
+  `PlayStation_…`, `Nintendo_…` or `GameCenter_…`: nothing else can reach
+  the game's lists, where a line break would add an entry, and the game would
+  match an id of any other shape to nobody.
 - After `expires` (UTC) the request is refused, and so is one that expires
   more than 10 minutes ahead, so a request left waiting while the server was
   down does not act hours later.
@@ -101,7 +104,7 @@ end
   `code` is one of:
   - `done`;
   - `not_connected` or `someone_else` (a kick found nobody, or not the player meant);
-  - `not_recognised` (the game would not match that id, so the ban or admin would do nothing);
+  - `not_recognised` (the game would not match that id; nothing was changed);
   - `still_listed` (the list still holds them in a form this could not remove);
   - `expired`, `invalid`, or `off` (switched off);
   - `failed` (the game threw);
