@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "game": "valheim",
+  "configFile": "com.maiserver.valheim.deathrecall.cfg",
+  "serverOnly": true,
+  "liveReload": true,
+  "testedBuilds": ["l-1.0.15"],
+  "settings": {
+    "General:Enabled": { "label": "Return to death point" },
+    "General:TriggerEmote": { "label": "Emote that sends you back" },
+    "General:TimeLimitMinutes": { "label": "Time limit after dying (minutes)" },
+    "General:OncePerDeath": { "label": "Once per death" },
+    "General:FollowBossPortalRule": { "label": "Blocked during boss fights" }
+  }
+}

@@ -7,6 +7,7 @@ telemetry, and they work on any host.
 | Game | Mod | What it does |
 |---|---|---|
 | Valheim | [WorldSettings](games/valheim/WorldSettings/package/README.md) | Every world modifier as a live server setting: no build cost, carry weight, death penalty, raids and more. |
+| Valheim | [DeathRecall](games/valheim/DeathRecall/package/README.md) | Players go back to where they last died with an emote. Once per death, within a time limit. |
 
 Every mod follows [the contract](docs/contract.md): server only, changes
 nothing until asked, never takes a server down, applies config changes live,

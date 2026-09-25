@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Tests for this mod's pure logic, on plain .NET with no game and no packages.
+    Keep game calls out of the files listed here, so they compile without the game.
+    Run every mod's tests with tools/test.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/Recall.cs" Link="src/Recall.cs" />
+  </ItemGroup>
+</Project>
