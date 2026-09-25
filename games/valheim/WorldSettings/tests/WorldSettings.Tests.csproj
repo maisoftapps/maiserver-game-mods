@@ -13,5 +13,6 @@
   <ItemGroup>
     <Compile Include="../src/Reconciler.cs" Link="src/Reconciler.cs" />
     <Compile Include="../src/Settings.cs" Link="src/Settings.cs" />
+    <Compile Include="../../../../shared/MaiServer.Mods.Common/StackWhere.cs" Link="Common/StackWhere.cs" />
   </ItemGroup>
 </Project>

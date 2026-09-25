@@ -24,7 +24,7 @@ namespace MaiServer.Valheim.WorldSettings
     {
         public const string Guid = "com.maiserver.valheim.worldsettings";
         public const string DisplayName = "maiServer WorldSettings";
-        public const string Version = "0.1.1";
+        public const string Version = "0.1.2";
 
         private const string ModName = "WorldSettings";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -43,6 +43,12 @@ namespace MaiServer.Valheim.WorldSettings
         private readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private HashSet<string> _touched = new(StringComparer.Ordinal);
+        // The server's key set changed and the players have not been sent it yet.
+        // A send that fails is owed until one succeeds: the change itself has
+        // already landed, so the next plan is empty, and without this nothing
+        // would ever send it (BTX 2, 2026-09-25: a failed send left a player on
+        // free building after it had been switched off).
+        private bool _sendOwed;
         private object? _world;
         private float _nextApply;
 
@@ -111,6 +117,7 @@ namespace MaiServer.Valheim.WorldSettings
             {
                 _world = world;
                 _touched = new HashSet<string>(StringComparer.Ordinal);
+                _sendOwed = false;
                 if (_bridge.ServerHandlesKeyBroadcast())
                 {
                     _guard.Disable("this game build handles the key broadcast on the server, so applying would rewrite the world file");
@@ -147,8 +154,14 @@ namespace MaiServer.Valheim.WorldSettings
             finally
             {
                 // Whatever reached the server's key set reaches the players too,
-                // even when a later change threw.
-                if (applied > 0) _bridge.SendToEveryone();
+                // even when a later change threw, and a send owed from an earlier
+                // tick goes now.
+                if (applied > 0) _sendOwed = true;
+                if (_sendOwed)
+                {
+                    _bridge.SendToEveryone();
+                    _sendOwed = false;
+                }
             }
 
             // Only after every change landed: a throw above leaves _touched as it

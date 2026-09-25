@@ -75,13 +75,15 @@ namespace MaiServer.Mods.Common
 
         /// <summary>
         /// Reflection wraps the game's own exception in TargetInvocationException,
-        /// whose message says nothing. Report what actually went wrong.
+        /// whose message says nothing. Report what actually went wrong, and where:
+        /// the message alone could be any of a dozen calls.
         /// </summary>
         private static string Describe(Exception e)
         {
             while (e is TargetInvocationException && e.InnerException != null)
                 e = e.InnerException;
-            return e.GetType().Name + ": " + e.Message;
+            var where = StackWhere.Of(e.StackTrace);
+            return e.GetType().Name + ": " + e.Message + (where.Length > 0 ? $" (at {where})" : "");
         }
     }
 }

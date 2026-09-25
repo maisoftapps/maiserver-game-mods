@@ -3,7 +3,7 @@
     <AssemblyName>MaiServer.Valheim.WorldSettings</AssemblyName>
     <RootNamespace>MaiServer.Valheim.WorldSettings</RootNamespace>
     <!-- Keep in step with Plugin.Version and package/manifest.json; tools/pack checks all three. -->
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
   </PropertyGroup>
 
   <ItemGroup>

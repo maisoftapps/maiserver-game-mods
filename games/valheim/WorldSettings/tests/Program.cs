@@ -208,5 +208,31 @@ return Check.Run(
             Check.Equal(s.Name.ToLowerInvariant(), s.Key);
             Check.That(s.Description.Contains("the world's own setting"), s.Name);
         }
+    }),
+
+    // ---- where a failure happened (shared Guard) --------------------------------
+
+    ("a Mono stack reads as the innermost game calls, reflection left out", () =>
+    {
+        const string mono =
+            "  at ZRoutedRpc.RouteRPC (ZRoutedRpc+RoutedRPCData data) [0x00012] in <abc>:0 \n" +
+            "  at ZRoutedRpc.InvokeRoutedRPC (System.Int64 targetPeerID, ZDOID targetZDO, System.String methodName, System.Object[] parameters) [0x0008c] in <abc>:0 \n" +
+            "  at ZoneSystem.SendGlobalKeys (System.Int64 peer) [0x00021] in <abc>:0 \n" +
+            "  at (wrapper managed-to-native) System.Reflection.RuntimeMethodInfo.InternalInvoke(System.Reflection.RuntimeMethodInfo,object,object[],System.Exception&)\n" +
+            "  at System.Reflection.RuntimeMethodInfo.Invoke (System.Object obj) [0x0006a] in <def>:0 ";
+        Check.Equal("ZRoutedRpc.RouteRPC < ZRoutedRpc.InvokeRoutedRPC < ZoneSystem.SendGlobalKeys", MaiServer.Mods.Common.StackWhere.Of(mono));
+    }),
+
+    ("a .NET stack reads the same, and fewer frames when asked", () =>
+    {
+        const string net = "   at A.B.C(Int32 x) in /x.cs:line 3\n   at D.E() in /y.cs:line 9\n";
+        Check.Equal("A.B.C < D.E", MaiServer.Mods.Common.StackWhere.Of(net));
+        Check.Equal("A.B.C", MaiServer.Mods.Common.StackWhere.Of(net, 1));
+    }),
+
+    ("no stack, no location", () =>
+    {
+        Check.Equal("", MaiServer.Mods.Common.StackWhere.Of(null));
+        Check.Equal("", MaiServer.Mods.Common.StackWhere.Of(""));
     })
 );
