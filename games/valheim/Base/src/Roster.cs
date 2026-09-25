@@ -123,7 +123,9 @@ namespace MaiServer.Valheim.Base
                 if (p.PlayerId != 0) t.LastPlayerId = p.PlayerId;
             }
 
-            var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value))) + "/" + unreadable;
+            // Everything the file says except the time: a change to any of it is due at once.
+            var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))
+                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds;
             if (players == _lastPlayers && _lastWrite != null && now - _lastWrite.Value < WriteEvery) return null;
             _pendingPlayers = players;
             _pendingAt = now;

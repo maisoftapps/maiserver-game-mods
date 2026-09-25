@@ -138,6 +138,18 @@ return Check.Run(
         r.Update(new[] { yorikSpawned }, S(0), t0);
         r.Written();
         Check.That(r.Update(new[] { yorik }, S(1), t0) == null, "the cleared id changes nothing");
+        var p = Only(Parse(r.Update(new[] { yorik }, S(61), t0.AddSeconds(61))));
+        Check.Equal("2097591769", p.GetProperty("playerId").GetString());
+    }),
+
+    ("a new WriteEverySeconds is written at once, so a reader never judges by the old one", () =>
+    {
+        var r = new Roster(S(60));
+        r.Update(new[] { yorik }, S(0), t0);
+        r.Written();
+        r.WriteEvery = S(3600);
+        var f = Parse(r.Update(new[] { yorik }, S(10), t0));
+        Check.Equal(3600, f.GetProperty("writeEverySeconds").GetInt32());
     }),
 
     ("stopped says so, with nobody listed", () =>

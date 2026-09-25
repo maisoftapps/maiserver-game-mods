@@ -77,8 +77,10 @@ namespace MaiServer.Valheim.Base
                 _log.Untested(build, IssuesUrl);
             _log.Info("players: " + _file.Location);
             // A file left by a crash still says who was on then. Until the first
-            // look, nobody is being reported.
-            _file.Write(_roster.Stopped(DateTime.UtcNow));
+            // look, nobody is being reported. Only a warning if it fails: the looks
+            // keep trying, and a disk that stays broken trips the guard there.
+            try { _file.Write(_roster.Stopped(DateTime.UtcNow)); }
+            catch (Exception e) { _log.Warn("could not reset the player list at startup: " + e.Message); }
         }
 
         private void Update()

@@ -58,6 +58,7 @@ namespace MaiServer.Valheim.Base
         public static List<PlayerSeen> Players(Action<Exception> failed)
         {
             var joined = 0;
+            Exception? first = null;
             var players = new List<PlayerSeen>();
             foreach (var peer in ZNet.instance.GetPeers())
             {
@@ -71,11 +72,14 @@ namespace MaiServer.Valheim.Base
                 {
                     // Much of a peer is the player's to say. One odd peer must not
                     // take the list down for everyone.
+                    first ??= e;
                     failed(e);
                 }
             }
+            // Carries the first cause, so the disabled: line names what broke.
             if (joined > 0 && players.Count == 0)
-                throw new InvalidOperationException($"none of the {joined} player(s) on could be read");
+                throw new InvalidOperationException(
+                    $"none of the {joined} player(s) on could be read: {first!.GetType().Name}: {first.Message}", first);
             return players;
         }
 
