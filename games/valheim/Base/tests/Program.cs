@@ -25,6 +25,8 @@ return Check.Run(
     ("the first look writes the file, with each player", () =>
     {
         var f = Parse(new Roster(S(60)).Update(new[] { yorik }, S(0), t0));
+        Check.Equal(60, f.GetProperty("writeEverySeconds").GetInt32());
+        Check.Equal(0, f.GetProperty("unreadable").GetInt32());
         Check.Equal(1, f.GetProperty("v").GetInt32());
         Check.Equal("2026-09-25T06:23:05Z", f.GetProperty("at").GetString());
         Check.Equal(true, f.GetProperty("reporting").GetBoolean());
@@ -34,7 +36,7 @@ return Check.Run(
         Check.Equal("Yorik", p.GetProperty("name").GetString());
         Check.Equal("Steam_76561198073476969", p.GetProperty("platformId").GetString());
         Check.Equal(false, p.GetProperty("platformIdVerified").GetBoolean());
-        Check.Equal("Steam_76561198073476969", p.GetProperty("platformIdAtJoin").GetString());
+        Check.Equal("Steam_76561198073476969", p.GetProperty("platformIdFirstSeen").GetString());
         Check.Equal("playfab/D0B1A0E754455A43", p.GetProperty("networkId").GetString());
         Check.Equal("", p.GetProperty("playerId").GetString());
         Check.Equal("2026-09-25T06:23:05Z", p.GetProperty("joinedAt").GetString());
@@ -50,6 +52,7 @@ return Check.Run(
     {
         var r = new Roster(S(60));
         r.Update(new[] { yorik }, S(0), t0);
+        r.Written();
         Check.That(r.Update(new[] { yorik }, S(1), t0) == null);
         Check.That(r.Update(new[] { yorik }, S(59), t0) == null);
         Check.That(r.Update(new[] { yorik }, S(60), t0.AddSeconds(60)) != null);
@@ -72,14 +75,14 @@ return Check.Run(
         Check.Equal("2097591769", p.GetProperty("playerId").GetString());
     }),
 
-    ("a platform id changed mid-session keeps the one they joined with alongside", () =>
+    ("a platform id changed mid-session keeps the first one seen alongside", () =>
     {
         var r = new Roster(S(60));
         r.Update(new[] { yorik }, S(0), t0);
         var claimed = new PlayerSeen(111, "Yorik", "Steam_11111111111111111", false, yorik.NetworkId, 0);
         var p = Only(Parse(r.Update(new[] { claimed }, S(5), t0)));
         Check.Equal("Steam_11111111111111111", p.GetProperty("platformId").GetString());
-        Check.Equal("Steam_76561198073476969", p.GetProperty("platformIdAtJoin").GetString());
+        Check.Equal("Steam_76561198073476969", p.GetProperty("platformIdFirstSeen").GetString());
         Check.Equal("2026-09-25T06:23:05Z", p.GetProperty("joinedAt").GetString());
     }),
 
@@ -108,6 +111,33 @@ return Check.Run(
         var p = Only(Parse(new Roster(S(60)).Update(new[] { big }, S(0), t0)));
         Check.Equal(long.MaxValue.ToString(), p.GetProperty("peer").GetString());
         Check.Equal((long.MaxValue - 1).ToString(), p.GetProperty("playerId").GetString());
+    }),
+
+    ("a write that failed is due again at the next look, not at the next change", () =>
+    {
+        var r = new Roster(S(3600));
+        r.Update(new[] { yorik }, S(0), t0);
+        r.Written();
+        Check.That(r.Update(new[] { yorik, will }, S(5), t0) != null, "Will joined");
+        // ...and the write threw, so Written() was never called.
+        Check.That(r.Update(new[] { yorik, will }, S(6), t0) != null, "still due");
+        r.Written();
+        Check.That(r.Update(new[] { yorik, will }, S(7), t0) == null, "written now");
+    }),
+
+    ("players who could not be read are counted, so the list says it is short", () =>
+    {
+        var f = Parse(new Roster(S(60)).Update(new[] { yorik }, S(0), t0, unreadable: 2));
+        Check.Equal(2, f.GetProperty("unreadable").GetInt32());
+        Check.Equal(1, f.GetProperty("count").GetInt32());
+    }),
+
+    ("the character id survives the gap between a death and the respawn", () =>
+    {
+        var r = new Roster(S(60));
+        r.Update(new[] { yorikSpawned }, S(0), t0);
+        r.Written();
+        Check.That(r.Update(new[] { yorik }, S(1), t0) == null, "the cleared id changes nothing");
     }),
 
     ("stopped says so, with nobody listed", () =>

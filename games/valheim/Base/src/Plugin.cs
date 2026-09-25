@@ -76,6 +76,9 @@ namespace MaiServer.Valheim.Base
             if (!BuildCheck.IsTested(build, TestedBuilds))
                 _log.Untested(build, IssuesUrl);
             _log.Info("players: " + _file.Location);
+            // A file left by a crash still says who was on then. Until the first
+            // look, nobody is being reported.
+            _file.Write(_roster.Stopped(DateTime.UtcNow));
         }
 
         private void Update()
@@ -110,7 +113,15 @@ namespace MaiServer.Valheim.Base
                 _reporting = false;
                 return;
             }
-            if (!GameBridge.ServerReady) return;
+            if (!GameBridge.ServerReady)
+            {
+                // A player host went back to the menu, or the server is going down.
+                if (!_reporting) return;
+                _file.Write(_roster.Stopped(DateTime.UtcNow));
+                _roster.Reset();
+                _reporting = false;
+                return;
+            }
 
             var failures = 0;
             Exception? first = null;
@@ -126,9 +137,12 @@ namespace MaiServer.Valheim.Base
             }
             else if (failures == 0) _peerWarned = false;
 
-            var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow);
+            var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow, failures);
             if (contents == null) return;
             _file.Write(contents);
+            // Only now: a write that threw is due again next look, and a disk that
+            // keeps failing trips the guard instead of going quiet.
+            _roster.Written();
             _reporting = true;
         }
     }

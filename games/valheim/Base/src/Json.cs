@@ -5,7 +5,7 @@ using System.Text;
 namespace MaiServer.Valheim.Base
 {
     /// <summary>
-    /// Just enough JSON to write an event line. The mod builds against the game's
+    /// Just enough JSON to write the status file. The mod builds against the game's
     /// own framework with no packages, so there is no serializer to lean on, and
     /// a player name can hold any character at all.
     /// </summary>

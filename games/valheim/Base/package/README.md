@@ -9,7 +9,8 @@ and at least once a minute so its time stamp also says the server is up.
   connections, and patches nothing.
 - **A file, not console lines.** Players control text the game prints to the
   console (their character name, and on crossplay their platform id), and a
-  line break in it prints a forged line. Nobody but this mod writes the file.
+  line break in it prints a forged line. Players cannot write this file; like
+  any file on the server, the owner and their other mods can.
 
 ## The file
 
@@ -17,15 +18,17 @@ and at least once a minute so its time stamp also says the server is up.
 {
   "v": 1,
   "at": "2026-09-25T06:23:05Z",
+  "writeEverySeconds": 60,
   "reporting": true,
   "count": 1,
+  "unreadable": 0,
   "players": [
     {
       "peer": "111",
       "name": "Yorik",
       "platformId": "Steam_76561198073476969",
       "platformIdVerified": false,
-      "platformIdAtJoin": "Steam_76561198073476969",
+      "platformIdFirstSeen": "Steam_76561198073476969",
       "networkId": "playfab/D0B1A0E754455A43",
       "playerId": "2097591769",
       "joinedAt": "2026-09-25T06:23:05Z"
@@ -39,16 +42,20 @@ and at least once a minute so its time stamp also says the server is up.
   checked it: Steam connections are checked with a session ticket. On a
   crossplay server the player's own game says what it is, **and can change it
   mid-session**; the game checks admin rights against the current one.
-  `platformIdAtJoin` is kept alongside so you can see when they differ.
+  `platformIdFirstSeen` is the first value this mod saw, up to a second after
+  they joined. Never trust a crossplay `platformId` for anything that matters.
 - `networkId`, on crossplay servers, is the PlayFab account the network
   connected. The player's game cannot choose it, so it proves "the same
   account as last time". It does not prove who someone is: anyone can make a
   new account.
 - `playerId` is the character's id (what tombstones and beds belong to), empty
-  until they spawn. `peer` is this connection; a reconnect gets a new one. Ids
+  until they first spawn. `peer` is this connection; a reconnect gets a new one. Ids
   are strings, because they do not fit in a JavaScript number.
-- `reporting` is false when the mod is switched off or the server has shut
-  down. Fields are only ever added; a change of meaning is a new `v`.
+- `reporting` is false when the mod is switched off, the server has shut
+  down, or it has only just started. An `at` older than `writeEverySeconds`
+  plus a little means the file is stale: the server stopped without saying so.
+  `unreadable` counts players who are on but could not be read.
+- Fields are only ever added; a change of meaning is a new `v`.
 
 ## Settings
 

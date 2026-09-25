@@ -64,34 +64,53 @@ namespace MaiServer.Valheim.Base
             {
                 Now = now;
                 JoinedAt = joinedAt;
-                PlatformIdAtJoin = now.PlatformId;
+                PlatformIdFirstSeen = now.PlatformId;
             }
 
             public PlayerSeen Now;
             public readonly string JoinedAt;
-            public readonly string PlatformIdAtJoin;
+            public readonly string PlatformIdFirstSeen;
+            /// <summary>The game clears the character id between a death and the respawn; keep the last one.</summary>
+            public long LastPlayerId;
         }
 
         private Dictionary<long, Tracked> _on = new Dictionary<long, Tracked>();
         private TimeSpan? _lastWrite;
         private string? _lastPlayers;
+        // What Update last handed out, recorded as written only once Written() says so.
+        private string? _pendingPlayers;
+        private TimeSpan _pendingAt;
 
         public Roster(TimeSpan writeEvery) => WriteEvery = writeEvery;
 
         public TimeSpan WriteEvery { get; set; }
 
-        /// <summary>Forget everyone: after the mod was switched off, or a new world.</summary>
+        /// <summary>Forget everyone: after the mod was switched off, or the server went away.</summary>
         public void Reset()
         {
             _on = new Dictionary<long, Tracked>();
             _lastWrite = null;
             _lastPlayers = null;
+            _pendingPlayers = null;
+        }
+
+        /// <summary>
+        /// The contents Update last returned reached the disk. Until then the same
+        /// list is still due, so a write that failed is tried again next look.
+        /// </summary>
+        public void Written()
+        {
+            if (_pendingPlayers == null) return;
+            _lastPlayers = _pendingPlayers;
+            _lastWrite = _pendingAt;
+            _pendingPlayers = null;
         }
 
         /// <summary>The file's new contents when it is due to be written, or null when not.</summary>
         /// <param name="now">A steady clock, for the cadence.</param>
         /// <param name="utc">Wall time, written into the file.</param>
-        public string? Update(IEnumerable<PlayerSeen> connected, TimeSpan now, DateTime utc)
+        /// <param name="unreadable">Players who are on but could not be read, so a reader knows the list is short.</param>
+        public string? Update(IEnumerable<PlayerSeen> connected, TimeSpan now, DateTime utc, int unreadable = 0)
         {
             var at = Stamp(utc);
             var seen = new Dictionary<long, PlayerSeen>();
@@ -100,27 +119,32 @@ namespace MaiServer.Valheim.Base
             foreach (var p in seen.Values)
             {
                 if (_on.TryGetValue(p.Peer, out var t)) t.Now = p;
-                else _on[p.Peer] = new Tracked(p, at);
+                else _on[p.Peer] = t = new Tracked(p, at);
+                if (p.PlayerId != 0) t.LastPlayerId = p.PlayerId;
             }
 
-            var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)));
+            var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value))) + "/" + unreadable;
             if (players == _lastPlayers && _lastWrite != null && now - _lastWrite.Value < WriteEvery) return null;
-            _lastPlayers = players;
-            _lastWrite = now;
+            _pendingPlayers = players;
+            _pendingAt = now;
             return Json.Obj(
                 ("v", Json.Num(FormatVersion)),
                 ("at", Json.Str(at)),
+                ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
                 ("reporting", Json.Bool(true)),
                 ("count", Json.Num(_on.Count)),
-                ("players", players));
+                ("unreadable", Json.Num(unreadable)),
+                ("players", Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))));
         }
 
         /// <summary>The file when the mod stops reporting: switched off, or the server shutting down.</summary>
         public string Stopped(DateTime utc) => Json.Obj(
             ("v", Json.Num(FormatVersion)),
             ("at", Json.Str(Stamp(utc))),
+            ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
             ("reporting", Json.Bool(false)),
             ("count", Json.Num(0)),
+            ("unreadable", Json.Num(0)),
             ("players", Json.Arr(Array.Empty<string>())));
 
         private static string Stamp(DateTime utc) =>
@@ -132,11 +156,12 @@ namespace MaiServer.Valheim.Base
             ("platformId", Json.Str(t.Now.PlatformId)),
             ("platformIdVerified", Json.Bool(t.Now.PlatformIdVerified)),
             // The game lets a crossplay player change their claimed id mid-session,
-            // and checks admin rights against the current one. Both are here so a
-            // reader can see when they differ.
-            ("platformIdAtJoin", Json.Str(t.PlatformIdAtJoin)),
+            // and checks admin rights against the current one. The first value this
+            // mod saw is kept alongside; it is not necessarily the one checked at
+            // the password (that moment is up to a second earlier).
+            ("platformIdFirstSeen", Json.Str(t.PlatformIdFirstSeen)),
             ("networkId", Json.Str(t.Now.NetworkId)),
-            ("playerId", Json.Str(t.Now.PlayerId == 0 ? "" : Json.Num(t.Now.PlayerId))),
+            ("playerId", Json.Str(t.LastPlayerId == 0 ? "" : Json.Num(t.LastPlayerId))),
             ("joinedAt", Json.Str(t.JoinedAt)));
     }
 }

@@ -29,6 +29,18 @@ namespace MaiServer.Valheim.Base
                     throw new MissingMethodException($"ISocket.{name}() not found in this game build");
             if (typeof(ZDOMan).GetMethod("GetZDO", new[] { typeof(ZDOID) }) == null)
                 throw new MissingMethodException("ZDOMan.GetZDO(ZDOID) not found in this game build");
+            // Checked here because a missing one would otherwise throw inside the
+            // per-peer catch below, for every peer, and read as "nobody on".
+            if (typeof(ZDOID).GetMethod("IsNone", Type.EmptyTypes) == null)
+                throw new MissingMethodException("ZDOID.IsNone() not found in this game build");
+            if (typeof(ZDO).GetMethod("GetLong", new[] { typeof(int), typeof(long) }) == null)
+                throw new MissingMethodException("ZDO.GetLong(int, long) not found in this game build");
+            if (typeof(ZDOMan).GetProperty("instance") == null && typeof(ZDOMan).GetField("instance") == null)
+                throw new MissingMemberException("ZDOMan.instance not found in this game build");
+            if (typeof(ZNet).GetProperty("instance") == null && typeof(ZNet).GetField("instance") == null)
+                throw new MissingMemberException("ZNet.instance not found in this game build");
+            if (typeof(ZNet).GetMethod("IsServer", Type.EmptyTypes) == null)
+                throw new MissingMethodException("ZNet.IsServer() not found in this game build");
             _ = ZDOVars.s_playerID + typeof(ZSteamSocket).Name.Length + typeof(ZPlayFabSocket).Name.Length;
         }
 
@@ -42,12 +54,15 @@ namespace MaiServer.Valheim.Base
         /// player's own and may be empty, so it is not a test of anything.
         /// </summary>
         /// <param name="failed">Called once per peer that could not be read; the rest are still returned.</param>
+        /// <exception cref="InvalidOperationException">Every joined peer failed: that is a broken build, not an empty server.</exception>
         public static List<PlayerSeen> Players(Action<Exception> failed)
         {
+            var joined = 0;
             var players = new List<PlayerSeen>();
             foreach (var peer in ZNet.instance.GetPeers())
             {
                 if (peer == null || peer.m_uid == 0) continue;
+                joined++;
                 try
                 {
                     players.Add(Read(peer));
@@ -59,6 +74,8 @@ namespace MaiServer.Valheim.Base
                     failed(e);
                 }
             }
+            if (joined > 0 && players.Count == 0)
+                throw new InvalidOperationException($"none of the {joined} player(s) on could be read");
             return players;
         }
 
