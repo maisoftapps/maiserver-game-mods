@@ -1,6 +1,6 @@
 {
   "name": "DeathRecall",
-  "version_number": "0.1.0",
+  "version_number": "0.1.1",
   "website_url": "https://maiserver.com",
   "description": "Players go back to where they last died with an emote (cry, by default). Once per death, within a time limit you set. Server only, players install nothing.",
   "dependencies": [

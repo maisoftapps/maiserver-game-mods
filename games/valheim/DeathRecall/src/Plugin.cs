@@ -29,15 +29,17 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.1";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
         private const string IssuesUrl = "https://maiserver.com";
         private static readonly string[] TestedBuilds = { "l-1.0.15" };
 
-        // An emote can be short: look often enough to catch one before it ends.
-        private static readonly TimeSpan WatchEvery = TimeSpan.FromMilliseconds(250);
+        // A cry made while moving is cut short within a fraction of a second, and
+        // clients send their character to the server every 50 ms
+        // (ZDOMan.SendZDOToPeers2): look as often as there is anything new to see.
+        private static readonly TimeSpan WatchEvery = TimeSpan.FromMilliseconds(50);
 
         private ModLog _log = null!;
         private Guard _guard = null!;
@@ -50,7 +52,7 @@ namespace MaiServer.Valheim.DeathRecall
         private ConfigEntry<TriggerEmote> _trigger = null!;
         private ConfigEntry<int> _timeLimit = null!;
         private ConfigEntry<bool> _oncePerDeath = null!;
-        private ConfigEntry<bool> _bossRule = null!;
+        private ConfigEntry<bool> _portalRules = null!;
 
         private void Awake()
         {
@@ -62,9 +64,12 @@ namespace MaiServer.Valheim.DeathRecall
         // Not named Start: Unity would call a method of that name a second time.
         private void Initialise()
         {
+            GameBridge.Bind();
+
             _enabled = Config.Bind("General", "Enabled", false,
                 "On: a player can go back to where they last died by using the trigger emote. Off: nothing happens. " +
-                "The server cannot see what a player carries, so the portal rule about ore and metal does not apply.");
+                "The server cannot see what a player carries, so this ignores the portal rule about ore and metal: " +
+                "a player can use their trip back to carry metal out, or ore home.");
             _trigger = Config.Bind("General", "TriggerEmote", TriggerEmote.Cry,
                 "The emote that sends a player back to where they last died.");
             _timeLimit = Config.Bind("General", "TimeLimitMinutes", 10,
@@ -72,8 +77,8 @@ namespace MaiServer.Valheim.DeathRecall
                     new AcceptableValueRange<int>(0, 1440)));
             _oncePerDeath = Config.Bind("General", "OncePerDeath", true,
                 "On: one trip back per death. Off: as many trips as they like until they die again.");
-            _bossRule = Config.Bind("General", "FollowBossPortalRule", true,
-                "On: when the world blocks portals during a boss fight (the NoBossPortals world modifier), going back is blocked too while one is on.");
+            _portalRules = Config.Bind("General", "FollowPortalRules", true,
+                "On: going back follows the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 
             _live = new LiveConfig(Config, _log);
 
@@ -117,7 +122,7 @@ namespace MaiServer.Valheim.DeathRecall
                 Trigger = _trigger.Value.ToString().ToLowerInvariant(),
                 TimeLimit = TimeSpan.FromMinutes(Math.Max(0, _timeLimit.Value)),
                 OncePerDeath = _oncePerDeath.Value,
-                BossFightBlocks = _bossRule.Value && GameBridge.BossFightBlocksPortals(),
+                BlockedBecause = _portalRules.Value ? GameBridge.PortalRuleBlocks() : null,
             };
 
             var zdoOf = new Dictionary<long, ZDO>();
@@ -125,20 +130,21 @@ namespace MaiServer.Valheim.DeathRecall
 
             foreach (var action in _recall.Tick(players.Select(p => p.Snapshot), rules, _clock.Elapsed))
             {
-                if (action.Kind == RecallActionKind.Log)
+                switch (action.Kind)
                 {
-                    _log.Info(action.Text);
-                    continue;
-                }
-                if (!zdoOf.TryGetValue(action.PlayerId, out var zdo)) continue;
-                if (action.Kind == RecallActionKind.Teleport)
-                {
-                    GameBridge.Teleport(zdo, action.To);
-                    _log.Applied(action.Text);
-                }
-                else
-                {
-                    GameBridge.Tell(zdo, action.Text);
+                    case RecallActionKind.Log:
+                        _log.Info(action.Text);
+                        break;
+                    case RecallActionKind.Arrived:
+                        _log.Applied(action.Text);
+                        break;
+                    case RecallActionKind.Teleport when zdoOf.TryGetValue(action.PlayerId, out var zdo):
+                        GameBridge.Teleport(zdo, action.To);
+                        _log.Info(action.Text);
+                        break;
+                    case RecallActionKind.Tell when zdoOf.TryGetValue(action.PlayerId, out var zdo):
+                        GameBridge.Tell(zdo, action.Text);
+                        break;
                 }
             }
         }

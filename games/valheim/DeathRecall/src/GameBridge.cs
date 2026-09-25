@@ -18,15 +18,41 @@ namespace MaiServer.Valheim.DeathRecall
     ///   every character. Its owner, the player's own game, calls
     ///   Player.TeleportTo, which is exactly what the game does when one machine
     ///   teleports a character another machine owns. A distant teleport waits for
-    ///   the area to load, then ZoneSystem.FindFloor puts the player on the ground.
-    ///   It does NOT check the player's inventory, and the server never sees
-    ///   inventories, so the portal rule about ore and metal cannot apply here.
+    ///   the area to load and then holds the player at EXACTLY the position given:
+    ///   ZoneSystem.FindFloor only confirms there is a floor below, and its height
+    ///   is discarded. So the target must be on the ground already (Recall keeps
+    ///   following the dead body until it settles). It silently refuses for two
+    ///   seconds after a spawn or a portal (m_teleportCooldown), which is why
+    ///   Recall only counts a trip once the player arrives. It does NOT check the
+    ///   player's inventory, and the server never sees inventories, so the portal
+    ///   rule about ore and metal cannot apply here.
     /// - Player.Awake registers "Message" (int type, string text, int amount),
     ///   which shows text on that player's screen.
     /// </summary>
     internal static class GameBridge
     {
         private const int CenterMessage = 2; // MessageHud.MessageType.Center
+
+        private static GlobalKeys _noPortals;
+        private static GlobalKeys _noBossPortals;
+        private static GlobalKeys _activeBosses;
+
+        /// <summary>
+        /// Contract rule 3: find everything at startup, so a game update that renames
+        /// something disables the mod at boot, with the name in the log, and never
+        /// mid-session. GlobalKeys by name (never compiled constants, so a renumbered
+        /// enum cannot shift them); the ZDOVars hashes and ZNetPeer.m_characterID by
+        /// touching them here, which resolves them now rather than on the first tick.
+        /// </summary>
+        public static void Bind()
+        {
+            _noPortals = Key("NoPortals");
+            _noBossPortals = Key("NoBossPortals");
+            _activeBosses = Key("activeBosses");
+            _ = ZDOVars.s_playerID + ZDOVars.s_playerName + ZDOVars.s_dead + ZDOVars.s_emoteID + ZDOVars.s_emote;
+            if (typeof(ZNetPeer).GetField("m_characterID") == null)
+                throw new MissingFieldException("ZNetPeer.m_characterID not found in this game build");
+        }
 
         /// <summary>The build as the game reports it, e.g. "l-1.0.15".</summary>
         public static string Build => global::Version.GetVersionString(false);
@@ -56,19 +82,23 @@ namespace MaiServer.Valheim.DeathRecall
         }
 
         /// <summary>
-        /// True while a boss fight is on AND the world blocks portals during one,
-        /// the same test TeleportWorld.Teleport makes (activeBosses above zero).
+        /// Why the world's portal rules forbid a trip right now, or null. The same
+        /// tests TeleportWorld.Teleport makes, in its order: NoPortals first, then
+        /// NoBossPortals while activeBosses is above zero. (Its other boss test reads
+        /// the player's own screen, which the server cannot see.)
         /// </summary>
-        public static bool BossFightBlocksPortals()
+        public static string? PortalRuleBlocks()
         {
             var zs = ZoneSystem.instance;
-            if (!zs.GetGlobalKey(Key("NoBossPortals"))) return false;
-            return zs.GetGlobalKey(Key("activeBosses"), out float active) && active > 0f;
+            if (zs.GetGlobalKey(_noPortals)) return "Portals are switched off on this world, so this is too.";
+            if (zs.GetGlobalKey(_noBossPortals) && zs.GetGlobalKey(_activeBosses, out float active) && active > 0f)
+                return "Not while a boss fight is on.";
+            return null;
         }
 
         public static void Teleport(ZDO player, Vec3 to) =>
             ZRoutedRpc.instance.InvokeRoutedRPC(player.GetOwner(), player.m_uid, "RPC_TeleportTo",
-                new Vector3(to.X, to.Y, to.Z), Quaternion.identity, true);
+                new Vector3(to.X, to.Y, to.Z), player.GetRotation(), true);
 
         public static void Tell(ZDO player, string text) =>
             ZRoutedRpc.instance.InvokeRoutedRPC(player.GetOwner(), player.m_uid, "Message",

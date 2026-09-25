@@ -10,6 +10,6 @@
     "General:TriggerEmote": { "label": "Emote that sends you back" },
     "General:TimeLimitMinutes": { "label": "Time limit after dying (minutes)" },
     "General:OncePerDeath": { "label": "Once per death" },
-    "General:FollowBossPortalRule": { "label": "Blocked during boss fights" }
+    "General:FollowPortalRules": { "label": "Follow the world's portal rules" }
   }
 }
