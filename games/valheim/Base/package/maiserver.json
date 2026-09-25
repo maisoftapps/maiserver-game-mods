@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "game": "valheim",
+  "configFile": "com.maiserver.valheim.base.cfg",
+  "serverOnly": true,
+  "liveReload": true,
+  "testedBuilds": [
+    "l-1.0.15"
+  ],
+  "settings": {
+    "General:Enabled": {
+      "label": "Player events in the console"
+    },
+    "General:ListEverySeconds": {
+      "label": "Player list at least every (s)"
+    }
+  }
+}
