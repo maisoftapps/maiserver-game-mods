@@ -1,29 +1,35 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace MaiServer.Valheim.Base
 {
     internal enum ActionKind { Kick, Ban, Unban, Admin, Unadmin }
 
+    internal enum GameList { Banned, Admin }
+
     /// <summary>One thing the server's owner asked for, through their host.</summary>
     internal sealed class Request
     {
-        public Request(string id, ActionKind kind, long peer, IReadOnlyList<string> targets, DateTime expires)
+        public Request(string id, ActionKind kind, long peer, string? expect, IReadOnlyList<string> targets, DateTime expires)
         {
             Id = id;
             Kind = kind;
             Peer = peer;
+            Expect = expect;
             Targets = targets;
             Expires = expires;
         }
 
-        /// <summary>Names the request's file and its result's.</summary>
+        /// <summary>Names the request's file and its result's. Unique per request: a reused id is answered by the old result.</summary>
         public string Id { get; }
         public ActionKind Kind { get; }
         /// <summary>The connection to kick (status.json's "peer"), or 0.</summary>
         public long Peer { get; }
+        /// <summary>For a kick: the platform id the host saw on that connection. Someone else there now is not kicked.</summary>
+        public string? Expect { get; }
         /// <summary>Platform ids for the game's ban or admin list, as those lists hold them ("Steam_7656…").</summary>
         public IReadOnlyList<string> Targets { get; }
         /// <summary>After this (UTC) the request is refused, not carried out.</summary>
@@ -33,40 +39,51 @@ namespace MaiServer.Valheim.Base
     /// <summary>
     /// The request file a host drops into BepInEx/maiServer/requests. Players cannot
     /// write server files, so a request is the owner's act; what this guards
-    /// against is a request that is malformed, stale, or would write more than one
-    /// line into one of the game's lists.
+    /// against is a request that is malformed, cut off, stale, or would write
+    /// anything but one platform id into one of the game's lists.
     ///
     /// Lines of key=value, not JSON: the game's lists are one id per line, and a
     /// format with escapes is a format where a line break can hide in a value.
     /// Here nothing can, and every value is checked against a narrow pattern.
+    /// The last line is "end": the host's file write is not atomic, and a file
+    /// read before it has all arrived must never parse as a smaller request.
     ///
     ///   v=1
     ///   id=r_0a1b2c
     ///   action=ban
-    ///   peer=4417228871230       (kick: required; ban: optional, kicked at once)
+    ///   peer=4417228871230       (kick: required; ban: optional, kicked at once if it is a target)
+    ///   expect=Steam_76561198…   (kick: optional, the id the host saw on that peer)
     ///   target=Steam_76561198…   (ban, unban, admin, unadmin: 1 to 4 lines)
     ///   expires=2026-09-25T18:05:00Z
+    ///   end
     /// </summary>
     internal static class RequestFormat
     {
         public const int Version = 1;
         public const int MaxTargets = 4;
 
-        private static readonly Regex IdPattern = new Regex("^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
-        // "Steam_7656…", "Xbox_…", "PlayFab_…": a platform, one underscore, an id.
-        // Nothing else may reach the game's list files.
+        public static readonly Regex IdPattern = new Regex("^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
+        // "Steam_7656…", "Xbox_…": a platform, one underscore, an id. Nothing else
+        // may reach the game's list files. Whether the game recognises the id is
+        // checked after the change, by the game itself (RequestRunner).
         private static readonly Regex TargetPattern = new Regex("^[A-Za-z]{1,16}_[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant);
         private static readonly Regex PeerPattern = new Regex("^-?[0-9]{1,19}$", RegexOptions.CultureInvariant);
+        private static readonly string[] Keys = { "v", "id", "action", "peer", "expect", "expires" };
 
         /// <exception cref="FormatException">Anything not exactly as described above; the message says what.</exception>
         public static Request Parse(string text)
         {
+            var lines = text.Split('\n')
+                .Select(raw => raw.EndsWith("\r", StringComparison.Ordinal) ? raw.Substring(0, raw.Length - 1) : raw)
+                .Where(line => line.Length > 0)
+                .ToList();
+            if (lines.Count == 0 || lines[lines.Count - 1] != "end") throw new FormatException("no end line: not all of it has arrived");
+            lines.RemoveAt(lines.Count - 1);
+
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             var targets = new List<string>();
-            foreach (var raw in text.Split('\n'))
+            foreach (var line in lines)
             {
-                var line = raw.EndsWith("\r", StringComparison.Ordinal) ? raw.Substring(0, raw.Length - 1) : raw;
-                if (line.Length == 0) continue;
                 var eq = line.IndexOf('=');
                 if (eq <= 0) throw new FormatException("a line that is not key=value");
                 var key = line.Substring(0, eq);
@@ -77,8 +94,7 @@ namespace MaiServer.Valheim.Base
                     if (!targets.Contains(value)) targets.Add(value);
                     continue;
                 }
-                if (key != "v" && key != "id" && key != "action" && key != "peer" && key != "expires")
-                    throw new FormatException("an unknown key");
+                if (Array.IndexOf(Keys, key) < 0) throw new FormatException("an unknown key");
                 if (values.ContainsKey(key)) throw new FormatException("a key given twice: " + key);
                 values[key] = value;
             }
@@ -108,6 +124,8 @@ namespace MaiServer.Valheim.Base
                 if (!PeerPattern.IsMatch(p) || !long.TryParse(p, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out peer) || peer == 0)
                     throw new FormatException("a peer that is not a connection id");
             }
+            values.TryGetValue("expect", out var expect);
+            if (expect != null && !TargetPattern.IsMatch(expect)) throw new FormatException("an expect that is not a platform id");
 
             if (kind == ActionKind.Kick)
             {
@@ -119,9 +137,10 @@ namespace MaiServer.Valheim.Base
                 if (targets.Count == 0) throw new FormatException(action + " without a target");
                 if (targets.Count > MaxTargets) throw new FormatException("more than " + MaxTargets + " targets");
                 if (peer != 0 && kind != ActionKind.Ban) throw new FormatException(action + " takes no peer");
+                if (expect != null) throw new FormatException(action + " takes no expect");
             }
 
-            return new Request(id, kind, peer, targets, expires);
+            return new Request(id, kind, peer, expect, targets, expires);
         }
     }
 
@@ -136,7 +155,12 @@ namespace MaiServer.Valheim.Base
         }
 
         public bool Ok { get; }
-        /// <summary>Machine-readable: done, not_connected, expired, invalid, failed, off.</summary>
+        /// <summary>
+        /// Machine-readable: done; not_connected, someone_else (a kick found nobody,
+        /// or not the player meant); not_recognised, still_listed (the game's own
+        /// check disagrees after the change); expired, invalid, off; failed (the
+        /// game threw); interrupted (the server stopped mid-request: check the list).
+        /// </summary>
         public string Code { get; }
         /// <summary>For people: what happened, in a line.</summary>
         public string Detail { get; }
@@ -148,57 +172,72 @@ namespace MaiServer.Valheim.Base
     /// <summary>What the game can be asked to do. The real one is GameBridge's; tests pass their own.</summary>
     internal interface IServerActions
     {
+        /// <summary>The platform id on this connection, as status.json writes it; null when nobody is connected by that id.</summary>
+        string? PlatformIdOf(long peer);
         /// <summary>Kick this connection. False when nobody is connected by that id.</summary>
         bool Kick(long peer);
-        /// <summary>Add to the game's ban list; the game saves its file. False when it was already there.</summary>
-        bool Ban(string target);
-        bool Unban(string target);
-        /// <summary>Add to the game's admin list; the game saves its file. False when it was already there.</summary>
-        bool Admin(string target);
-        bool Unadmin(string target);
+        /// <summary>Add to one of the game's lists (the game saves its file). False when it was already there.</summary>
+        bool Add(GameList list, string target);
+        /// <summary>Take every form of this id off one of the game's lists. False when none was there.</summary>
+        bool Remove(GameList list, string target);
+        /// <summary>Does the game itself count this id as on the list (ZNet.ListContainsId)?</summary>
+        bool Listed(GameList list, string target);
         /// <summary>Tell every connected game the current admin list, so a change counts without a rejoin.</summary>
         void SendAdminList();
     }
 
     internal static class RequestRunner
     {
-        /// <summary>Carry out one request, or say why not.</summary>
+        /// <summary>A request may not be valid for longer than this: one written long ago, or by a clock far ahead, is refused.</summary>
+        public static readonly TimeSpan MaxAhead = TimeSpan.FromMinutes(10);
+
+        /// <summary>Carry out one request, or say why not. May throw where the game does; the caller answers that as failed.</summary>
         public static Outcome Run(Request r, IServerActions game, DateTime utcNow)
         {
             if (utcNow > r.Expires) return Outcome.Refused("expired", "the request expired before the server saw it");
+            if (r.Expires - utcNow > MaxAhead) return Outcome.Refused("invalid", "the request expires too far ahead");
             switch (r.Kind)
             {
                 case ActionKind.Kick:
-                    return game.Kick(r.Peer)
-                        ? Outcome.Done("kicked")
-                        : Outcome.Refused("not_connected", "nobody is connected by that id now");
+                {
+                    var on = game.PlatformIdOf(r.Peer);
+                    if (on == null) return Outcome.Refused("not_connected", "nobody is connected by that id now");
+                    if (r.Expect != null && on != r.Expect) return Outcome.Refused("someone_else", "that connection is someone else now");
+                    game.Kick(r.Peer);
+                    return Outcome.Done("kicked");
+                }
                 case ActionKind.Ban:
                 {
-                    var added = 0;
-                    foreach (var t in r.Targets) if (game.Ban(t)) added++;
-                    // The game also kicks anyone on its ban list every 5 s; this is
-                    // the same thing, now, for the connection the owner pointed at.
-                    var kicked = r.Peer != 0 && game.Kick(r.Peer);
+                    var added = r.Targets.Count(t => game.Add(GameList.Banned, t));
+                    if (r.Targets.Any(t => !game.Listed(GameList.Banned, t)))
+                        return Outcome.Refused("not_recognised", "the game does not recognise that id, so it would not stop them");
+                    // The game also kicks anyone on its ban list every 5 s; this is the
+                    // same thing, now, and only if that connection is one of the ids.
+                    var on = r.Peer != 0 ? game.PlatformIdOf(r.Peer) : null;
+                    var kicked = on != null && r.Targets.Contains(on) && game.Kick(r.Peer);
                     return Outcome.Done((added > 0 ? "banned" : "already banned") + (kicked ? " and kicked" : ""));
                 }
                 case ActionKind.Unban:
                 {
-                    var removed = 0;
-                    foreach (var t in r.Targets) if (game.Unban(t)) removed++;
+                    var removed = r.Targets.Count(t => game.Remove(GameList.Banned, t));
+                    if (r.Targets.Any(t => game.Listed(GameList.Banned, t)))
+                        return Outcome.Refused("still_listed", "still banned: the list holds them in a form this could not remove");
                     return Outcome.Done(removed > 0 ? "unbanned" : "was not banned");
                 }
                 case ActionKind.Admin:
                 {
-                    var added = 0;
-                    foreach (var t in r.Targets) if (game.Admin(t)) added++;
+                    var added = r.Targets.Count(t => game.Add(GameList.Admin, t));
                     game.SendAdminList();
+                    if (r.Targets.Any(t => !game.Listed(GameList.Admin, t)))
+                        return Outcome.Refused("not_recognised", "the game does not recognise that id, so it would not make them admin");
                     return Outcome.Done(added > 0 ? "made admin" : "already admin");
                 }
                 case ActionKind.Unadmin:
                 {
-                    var removed = 0;
-                    foreach (var t in r.Targets) if (game.Unadmin(t)) removed++;
+                    var removed = r.Targets.Count(t => game.Remove(GameList.Admin, t));
                     game.SendAdminList();
+                    if (r.Targets.Any(t => game.Listed(GameList.Admin, t)))
+                        return Outcome.Refused("still_listed", "still admin: the list holds them in a form this could not remove");
                     return Outcome.Done(removed > 0 ? "no longer admin" : "was not admin");
                 }
                 default:

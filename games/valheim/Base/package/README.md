@@ -68,7 +68,7 @@ kick, ban and admin, asked for by your host the same way, through files.
 ## Requests: kick, ban, admin
 
 Your host writes a file into `BepInEx/maiServer/requests`, named `<id>.req`,
-of `key=value` lines:
+of `key=value` lines ending with `end`:
 
 ```
 v=1
@@ -77,25 +77,44 @@ action=ban
 peer=111
 target=Steam_76561198073476969
 expires=2026-09-25T18:05:00Z
+end
 ```
 
 - `action` is `kick`, `ban`, `unban`, `admin` or `unadmin`.
-- `kick` takes a `peer` (from the status file) and nothing else. The others
-  take one to four `target` lines: platform ids, as the game's lists hold
-  them. `ban` may also take a `peer`, kicked at once; the game itself kicks
-  anyone on its ban list within 5 seconds anyway.
-- `id` is letters, digits, `-` and `_`, and must match the file name. A
+- `kick` takes a `peer` (from the status file) and optionally `expect`, the
+  `platformId` the host saw on it: if someone else holds that connection now,
+  nobody is kicked. The others take one to four `target` lines: platform ids,
+  as the game's lists hold them. `ban` may also take a `peer`, kicked at once
+  if its id is one of the targets; the game itself kicks anyone on its ban
+  list within 5 seconds anyway.
+- `end` must be the last line: a file read before it has all arrived is
+  never taken for a shorter request.
+- `id` is letters, digits, `-` and `_` (at most 64), unique per request, and
+  must match the file name. A file named otherwise is removed unanswered. A
   target must look like `Platform_id`: nothing else can reach the game's
   lists, where a line break would add an entry.
-- After `expires` (UTC) the request is refused, so one left waiting while the
-  server was down does not act hours later.
+- After `expires` (UTC) the request is refused, and so is one that expires
+  more than 10 minutes ahead, so a request left waiting while the server was
+  down does not act hours later.
 - The answer appears as `BepInEx/maiServer/results/<id>.json`, kept an hour:
   `{"v":1,"id":"r_0a1b2c","ok":true,"code":"done","detail":"banned and kicked","at":"…"}`.
-  `code` is `done`, `not_connected` (a kick found nobody), `expired`,
-  `invalid` or `off`. Each request runs at most once.
-- Admin changes are sent to every connected game at once, so a new admin
-  does not have to rejoin. Removing an entry also removes a bare SteamID
-  (`7656…`), which the game treats as the same person.
+  `code` is one of:
+  - `done`;
+  - `not_connected` or `someone_else` (a kick found nobody, or not the player meant);
+  - `not_recognised` (the game would not match that id, so the ban or admin would do nothing);
+  - `still_listed` (the list still holds them in a form this could not remove);
+  - `expired`, `invalid`, or `off` (switched off);
+  - `failed` (the game threw);
+  - `interrupted` (the server stopped mid-request: check the list).
+- Each request runs at most once: it is renamed `<id>.run` before it runs,
+  and a `.run` found later is answered `interrupted`, never run again.
+- After every change the game itself is asked whether the id is on the list
+  (its own check, with every form of an id it accepts), and the answer says
+  so if it disagrees. Admin changes are sent to every connected game at once,
+  so a new admin does not have to rejoin. Removing an entry also removes
+  duplicates and a bare SteamID (`7656…`).
+- If the folder itself cannot be handled (a full disk), requests stop until
+  the server restarts. The player list carries on.
 
 ## Settings
 
@@ -106,7 +125,7 @@ server is running.
 |---|---|---|
 | Enabled | true | Keeps the file. Off: it says `"reporting": false`. |
 | WriteEverySeconds | 60 | The file is rewritten when the list changes, and at least this often (10 to 3600). |
-| AllowRequests | true | Carries out your host's kick, ban and admin requests. Off: each is answered `off`. |
+| AllowRequests | true | Carries out your host's kick, ban and admin requests. Off (or `Enabled` off): each is answered `off`. |
 
 ---
 

@@ -20,6 +20,7 @@ namespace MaiServer.Valheim.Base
         private static FieldInfo? _bannedList;
         private static MethodInfo? _internalKick;
         private static MethodInfo? _sendAdminList;
+        private static MethodInfo? _listContainsId;
 
         /// <summary>The build as the game reports it, e.g. "l-1.0.15".</summary>
         public static string Build => global::Version.GetVersionString(false);
@@ -64,6 +65,11 @@ namespace MaiServer.Valheim.Base
             // Only RPC_PeerInfo calls it: without it a new admin's game learns at their next join.
             _sendAdminList = typeof(ZNet).GetMethod("SendAdminList", Private, null, Type.EmptyTypes, null)
                 ?? throw new MissingMethodException("ZNet.SendAdminList() not found in this game build");
+            // The game's own "is this id on this list", Steam's bare form and its
+            // other platform forms included; asked after every change.
+            _listContainsId = typeof(ZNet).GetMethod("ListContainsId", Private, null, new[] { typeof(SyncedList), typeof(string) }, null);
+            if (_listContainsId == null || _listContainsId.ReturnType != typeof(bool))
+                throw new MissingMethodException("ZNet.ListContainsId(SyncedList, string) not found in this game build");
             if (typeof(ZNet).GetMethod("GetPeer", new[] { typeof(long) }) == null)
                 throw new MissingMethodException("ZNet.GetPeer(long) not found in this game build");
             if (typeof(ZNet).GetMethod("IsAdmin", new[] { typeof(string) }) == null)
@@ -86,7 +92,14 @@ namespace MaiServer.Valheim.Base
 
         private sealed class GameActions : IServerActions
         {
-            private static SyncedList List(FieldInfo? f) => (SyncedList)f!.GetValue(ZNet.instance);
+            private static SyncedList List(GameList which) =>
+                (SyncedList)(which == GameList.Admin ? _adminList : _bannedList)!.GetValue(ZNet.instance);
+
+            public string? PlatformIdOf(long peer)
+            {
+                var p = ZNet.instance.GetPeer(peer);
+                return p == null || p.m_uid == 0 ? null : Read(p).PlatformId;
+            }
 
             public bool Kick(long peer)
             {
@@ -96,33 +109,37 @@ namespace MaiServer.Valheim.Base
                 return true;
             }
 
-            public bool Ban(string target) => Add(List(_bannedList), target);
-            public bool Unban(string target) => Remove(List(_bannedList), target);
-            public bool Admin(string target) => Add(List(_adminList), target);
-            public bool Unadmin(string target) => Remove(List(_adminList), target);
-            public void SendAdminList() => _sendAdminList!.Invoke(ZNet.instance, null);
-
-            // ZNet.ListContainsId treats "Steam_7656…" and a bare "7656…" as the same
-            // person, and hand-edited lists often hold the bare form. Adding is a
-            // no-op when either is there; removing takes both.
-            private static bool Add(SyncedList list, string target)
+            // Add loads the file fresh and skips an id already there in this form;
+            // Listed (the game's own check) then says whether it counts.
+            public bool Add(GameList which, string target)
             {
-                if (Forms(target).Any(list.Contains)) return false;
-                list.Add(target);
+                if (Listed(which, target)) return false;
+                List(which).Add(target);
                 return true;
             }
 
-            private static bool Remove(SyncedList list, string target)
+            // Remove loads the file fresh and takes one copy; a hand-edited list can
+            // hold several, and a Steam id also bare ("7656…"), which the game
+            // counts as the same person. After a Remove the list in memory is the
+            // file's, so Contains is current. Listed afterwards is the real answer;
+            // the return value only picks the wording.
+            public bool Remove(GameList which, string target)
             {
-                var removed = false;
+                var was = Listed(which, target);
+                var list = List(which);
                 foreach (var form in Forms(target))
-                {
-                    if (!list.Contains(form)) continue;
-                    list.Remove(form);
-                    removed = true;
-                }
-                return removed;
+                    for (var i = 0; i < 16; i++)
+                    {
+                        list.Remove(form);
+                        if (!list.Contains(form)) break;
+                    }
+                return was;
             }
+
+            public bool Listed(GameList which, string target) =>
+                (bool)_listContainsId!.Invoke(ZNet.instance, new object[] { List(which), target });
+
+            public void SendAdminList() => _sendAdminList!.Invoke(ZNet.instance, null);
 
             private static IEnumerable<string> Forms(string target) =>
                 target.StartsWith("Steam_", StringComparison.Ordinal)

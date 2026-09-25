@@ -48,6 +48,8 @@ namespace MaiServer.Valheim.Base
         private float _nextLook;
         private bool _reporting;
         private bool _peerWarned;
+        private int _requestFailures;
+        private bool _requestsStopped;
 
         private void Awake()
         {
@@ -101,15 +103,29 @@ namespace MaiServer.Valheim.Base
             if (Time.unscaledTime < _nextLook) return;
             _nextLook = Time.unscaledTime + (float)LookEvery.TotalSeconds;
             _guard.Try("look", Look);
-            // Its own entry: a request that keeps failing must not cost the player list.
-            _guard.Try("requests", Requests);
+            // Never through the guard, whose disable is the whole mod's: see Requests.
+            Requests();
         }
 
         private void Requests()
         {
             // Only on a running server: the game's lists and connections exist then.
-            if (!_enabled.Value || !GameBridge.ServerReady) return;
-            _box.Process(_allowRequests.Value ? GameBridge.Actions : null, DateTime.UtcNow, _log.Info);
+            if (_requestsStopped || !GameBridge.ServerReady) return;
+            try
+            {
+                _box.Process(_enabled.Value && _allowRequests.Value ? GameBridge.Actions : null, DateTime.UtcNow, _log.Info);
+                _requestFailures = 0;
+            }
+            catch (Exception e)
+            {
+                // A failure carrying out one request is already that request's
+                // answer. This is the folder itself failing (a full disk, say):
+                // stop taking requests, and never the player list, which the guard
+                // would do by switching the whole mod off.
+                if (++_requestFailures < 5) return;
+                _requestsStopped = true;
+                _log.Warn($"requests stopped until the server restarts: {e.GetType().Name}: {e.Message}");
+            }
         }
 
         private void OnDestroy()
