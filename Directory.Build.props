@@ -6,6 +6,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <Deterministic>true</Deterministic>
+    <!-- Source paths in the embedded PDB: repo-relative, so a build is the same
+         byte for byte from any checkout and never carries a local path. -->
+    <PathMap>$(MSBuildThisFileDirectory)=/maiserver-mods/</PathMap>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Authors>maiServer</Authors>
     <Company>maiServer</Company>

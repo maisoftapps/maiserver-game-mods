@@ -20,7 +20,7 @@ fail() { echo "pack: $*" >&2; exit 1; }
 
 # One version, written in three places. They must agree.
 version=$(sed -nE 's#.*<Version>([^<]+)</Version>.*#\1#p' "$csproj")
-plugin=$(grep -rhoE 'const string Version = "[^"]+"' "$dir/src" | sed -E 's/.*"(.*)"/\1/')
+plugin=$(grep -rhoE 'const string Version = "[^"]+"' "$dir/src" | sed -E 's/.*"(.*)"/\1/' || true)
 manifest=$(sed -nE 's/.*"version_number": *"([^"]+)".*/\1/p' "$pkg/manifest.json")
 [[ -n "$version" ]] || fail "$csproj has no <Version>"
 [[ "$plugin" == "$version" ]] || fail "Plugin.Version is '$plugin' but $csproj says '$version'"

@@ -7,11 +7,12 @@
 # Valheim, BepInExPack_Valheim). The files needed are listed in
 # games/<game>/refs.txt. They are never committed.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
 game="${1:?usage: tools/fetch-refs <game> --from <server install>}"
 [[ "${2:-}" == "--from" && -n "${3:-}" ]] || { echo "usage: tools/fetch-refs $game --from <server install>" >&2; exit 2; }
-src="${3%/}"
+# Resolve --from against where the caller stands, before moving to the repo root.
+src=$(cd "$3" && pwd) || { echo "no such directory: $3" >&2; exit 2; }
+cd "$(dirname "$0")/.."
 list="games/$game/refs.txt"
 [[ -f "$list" ]] || { echo "no $list: is '$game' a game in this repo?" >&2; exit 2; }
 

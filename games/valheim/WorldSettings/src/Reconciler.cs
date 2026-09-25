@@ -91,6 +91,50 @@ namespace MaiServer.Valheim.WorldSettings
     }
 
     /// <summary>
+    /// Stops this mod fighting something else forever. When another mod or a
+    /// script keeps putting a key back, re-applying it every second means a log
+    /// line and a key broadcast to every player every second, for good. After
+    /// <see cref="Limit"/> re-applies of the SAME value inside <see cref="Window"/>,
+    /// the key is paused for <see cref="Pause"/> and the caller says so once.
+    /// A new value from the config is not a re-apply, so toggling is never paused.
+    /// </summary>
+    internal sealed class ChurnGuard
+    {
+        public const int Limit = 5;
+        public static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
+        public static readonly TimeSpan Pause = TimeSpan.FromMinutes(5);
+
+        private readonly Dictionary<string, string> _lastLine = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<TimeSpan>> _reapplies = new Dictionary<string, List<TimeSpan>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, TimeSpan> _pausedUntil = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
+
+        public bool IsPaused(string key, TimeSpan now) =>
+            _pausedUntil.TryGetValue(key, out var until) && now < until;
+
+        /// <summary>Records an apply. True when this one tipped the key into a pause.</summary>
+        public bool Record(string key, string line, TimeSpan now)
+        {
+            var same = _lastLine.TryGetValue(key, out var last) && last == line;
+            _lastLine[key] = line;
+            if (!same)
+            {
+                _reapplies.Remove(key);
+                return false;
+            }
+
+            if (!_reapplies.TryGetValue(key, out var times))
+                _reapplies[key] = times = new List<TimeSpan>();
+            times.Add(now);
+            times.RemoveAll(t => now - t > Window);
+            if (times.Count < Limit) return false;
+
+            times.Clear();
+            _pausedUntil[key] = now + Pause;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Works out which global keys to change. Pure: no game types, so it is tested
     /// without the game.
     ///
@@ -157,6 +201,7 @@ namespace MaiServer.Valheim.WorldSettings
 
             var n = (int)configValue;
             if (n < 0) return null; // Settings.WorldDefault, or anything below it
+            if (n < spec.Min) n = spec.Min;
             if (n > spec.Max) n = spec.Max;
             return KeyState.Of(n.ToString(CultureInfo.InvariantCulture));
         }

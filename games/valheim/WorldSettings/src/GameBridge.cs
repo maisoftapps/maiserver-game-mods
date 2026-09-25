@@ -32,12 +32,14 @@ namespace MaiServer.Valheim.WorldSettings
         private readonly MethodInfo _add;
         private readonly MethodInfo _remove;
         private readonly MethodInfo _send;
+        private readonly FieldInfo _rpcHandlers;
 
-        private GameBridge(MethodInfo add, MethodInfo remove, MethodInfo send)
+        private GameBridge(MethodInfo add, MethodInfo remove, MethodInfo send, FieldInfo rpcHandlers)
         {
             _add = add;
             _remove = remove;
             _send = send;
+            _rpcHandlers = rpcHandlers;
         }
 
         public static GameBridge Bind()
@@ -46,7 +48,20 @@ namespace MaiServer.Valheim.WorldSettings
             return new GameBridge(
                 Method(zs, "GlobalKeyAdd", typeof(string), typeof(bool)),
                 Method(zs, "GlobalKeyRemove", typeof(string), typeof(bool)),
-                Method(zs, "SendGlobalKeys", typeof(long)));
+                Method(zs, "SendGlobalKeys", typeof(long)),
+                typeof(ZRoutedRpc).GetField("m_functions", Instance)
+                    ?? throw new MissingFieldException("ZRoutedRpc.m_functions not found in this game build"));
+        }
+
+        /// <summary>
+        /// True when this server itself would handle the "GlobalKeys" broadcast,
+        /// which would make <see cref="SendToEveryone"/> rewrite the world file.
+        /// Checked before the first apply in each world; see SendToEveryone.
+        /// </summary>
+        public bool ServerHandlesKeyBroadcast()
+        {
+            var handlers = (System.Collections.IDictionary)_rpcHandlers.GetValue(ZRoutedRpc.instance)!;
+            return handlers.Contains("GlobalKeys".GetStableHashCode());
         }
 
         /// <summary>The build as the game reports it, e.g. "l-1.0.15".</summary>
@@ -86,7 +101,17 @@ namespace MaiServer.Valheim.WorldSettings
 
         public void Remove(string key) => _remove.Invoke(ZoneSystem.instance, new object[] { key, false });
 
-        /// <summary>Pushes the whole key set to every connected player. 0 is ZRoutedRpc.Everybody.</summary>
+        /// <summary>
+        /// Pushes the whole key set to every connected player. 0 is ZRoutedRpc.Everybody.
+        ///
+        /// Load-bearing, checked in l-1.0.15: Everybody includes the server itself,
+        /// and the client handler RPC_GlobalKeys re-adds every key with
+        /// canSaveToServerOptionKeys = TRUE, which would write the world's .fwl.
+        /// It is harmless only because ZoneSystem.Start registers "GlobalKeys" on
+        /// clients alone (!IsServer, and a player host is a server), and
+        /// ZRoutedRpc ignores an RPC nobody registered. If a game update ever
+        /// registers it on servers too, this call starts rewriting worlds.
+        /// </summary>
         public void SendToEveryone() => _send.Invoke(ZoneSystem.instance, new object[] { 0L });
 
         private static MethodInfo Method(Type type, string name, params Type[] args) =>

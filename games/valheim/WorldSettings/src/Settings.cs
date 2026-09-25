@@ -14,13 +14,15 @@ namespace MaiServer.Valheim.WorldSettings
 
     internal sealed class SettingSpec
     {
-        public SettingSpec(string key, string section, string name, SettingKind kind, string description)
+        public SettingSpec(string key, string section, string name, SettingKind kind, string description, int min = 0, int max = 0)
         {
             Key = key;
             Section = section;
             Name = name;
             Kind = kind;
             Description = description;
+            Min = min;
+            Max = max;
         }
 
         /// <summary>The global key as the game spells it: the GlobalKeys enum name, lower-cased.</summary>
@@ -30,8 +32,10 @@ namespace MaiServer.Valheim.WorldSettings
         public SettingKind Kind { get; }
         public string Description { get; }
 
-        /// <summary>Largest value a number setting accepts. The smallest is 0.</summary>
-        public int Max => Kind == SettingKind.Level ? 10 : 1000;
+        /// <summary>Smallest value a number setting accepts. Anything from 0 up to this is raised to it.</summary>
+        public int Min { get; }
+        /// <summary>Largest value a number setting accepts.</summary>
+        public int Max { get; }
     }
 
     /// <summary>
@@ -56,7 +60,7 @@ namespace MaiServer.Valheim.WorldSettings
             // Combat
             Percent("playerdamage", "Combat", "PlayerDamage", "Damage players deal, as a percentage of normal: 100 is normal, 50 is half, 200 is double."),
             Percent("enemydamage", "Combat", "EnemyDamage", "Damage enemies deal, as a percentage of normal: 100 is normal, 50 is half, 200 is double."),
-            Percent("enemyspeedsize", "Combat", "EnemySpeedSize", "Enemy speed and size, as a percentage of normal."),
+            Percent("enemyspeedsize", "Combat", "EnemySpeedSize", "Enemy speed and size, as a percentage of normal, from 25 to 300. Applies to creatures as they spawn; ones already in the world keep their size.", 25, 300),
             Percent("enemyleveluprate", "Combat", "EnemyLevelUpRate", "How often enemies spawn with extra stars, as a percentage of normal."),
             Flag("passivemobs", "Combat", "PassiveMobs", "On: creatures do not attack unless they are attacked first."),
 
@@ -73,7 +77,7 @@ namespace MaiServer.Valheim.WorldSettings
             Flag("nopseudodrops", "Resources", "NoPseudoDrops", "On: rare creature drops (30% chance or less) are purely random. Off, the game smooths out long unlucky streaks."),
 
             // Raids
-            Percent("eventrate", "Raids", "EventRate", "Time between raids, as a percentage of normal. Higher means FEWER raids: 200 is half as many, 50 is twice as many, 0 turns raids off."),
+            Percent("eventrate", "Raids", "EventRate", "How rare raids are, as a percentage of normal, from 10 to 1000. Higher means FEWER raids, and the effect compounds because it stretches the time between raid checks AND lowers the chance at each: 200 gives roughly a quarter as many, 50 up to about four times as many. It cannot turn raids off.", 10),
             Flag("playerevents", "Raids", "PlayerEvents", "On: which raids can happen depends on each player's own progress, not the world's."),
 
             // Portals
@@ -95,13 +99,13 @@ namespace MaiServer.Valheim.WorldSettings
             // Player rates
             Percent("staminarate", "Rates", "StaminaRate", "Stamina used by actions, as a percentage of normal: 50 is half."),
             Percent("movestaminarate", "Rates", "MoveStaminaRate", "Stamina used by running, swimming and jumping, as a percentage of normal."),
-            Percent("staminaregenrate", "Rates", "StaminaRegenRate", "How fast stamina comes back, as a percentage of normal."),
+            Percent("staminaregenrate", "Rates", "StaminaRegenRate", "How fast stamina comes back, as a percentage of normal, from 10.", 10),
             Percent("eitrrate", "Rates", "EitrRate", "Eitr used by magic, as a percentage of normal."),
             Percent("adrenalinerate", "Rates", "AdrenalineRate", "Adrenaline gained, as a percentage of normal."),
             Percent("durabilityrate", "Rates", "DurabilityRate", "Durability lost by tools, weapons and armour, as a percentage of normal."),
             Percent("foodrate", "Rates", "FoodRate", "How fast food wears off, as a percentage of normal. Higher means food runs out SOONER: 50 makes food last twice as long."),
             Percent("skillgainrate", "Rates", "SkillGainRate", "How fast skills improve, as a percentage of normal: 200 is twice as fast."),
-            Percent("carryweightrate", "Rates", "CarryWeightRate", "How much players can carry, as a percentage of normal: 200 is twice as much."),
+            Percent("carryweightrate", "Rates", "CarryWeightRate", "How much players can carry, as a percentage of normal, from 10: 200 is twice as much.", 10),
 
             // World
             Level("worldlevel", "World", "WorldLevel", "The world level, 0 to 10. Higher levels make enemies stronger and change what they drop."),
@@ -114,10 +118,24 @@ namespace MaiServer.Valheim.WorldSettings
             new SettingSpec(key, section, name, SettingKind.Flag,
                 description + " WorldDefault keeps the world's own setting.");
 
-        private static SettingSpec Percent(string key, string section, string name, string description) =>
-            new SettingSpec(key, section, name, SettingKind.Percent, description + KeepsWorld);
+        private static SettingSpec Percent(string key, string section, string name, string description, int min = 0, int max = 1000) =>
+            new SettingSpec(key, section, name, SettingKind.Percent, description + KeepsWorld, min, max);
 
         private static SettingSpec Level(string key, string section, string name, string description) =>
-            new SettingSpec(key, section, name, SettingKind.Level, description + KeepsWorld);
+            new SettingSpec(key, section, name, SettingKind.Level, description + KeepsWorld, 0, 10);
+
+        /// <summary>
+        /// The settings the running game actually has. A key a game update removed
+        /// must not be applied: the game would not recognise it as a world modifier,
+        /// so its save would keep it in the world's .db, where it would outlive this
+        /// mod. (ZoneSystem.Save drops only keys it recognises as modifiers.)
+        /// </summary>
+        public static List<SettingSpec> Present(ICollection<string> gameKeys)
+        {
+            var present = new List<SettingSpec>();
+            foreach (var spec in All)
+                if (gameKeys.Contains(spec.Key)) present.Add(spec);
+            return present;
+        }
     }
 }

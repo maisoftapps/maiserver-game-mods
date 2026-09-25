@@ -86,13 +86,29 @@ namespace MaiServer.Mods.Common
             if (now - TimeSpan.FromTicks(Interlocked.Read(ref _lastChangeTicks)) < Settle) return;
 
             Interlocked.Exchange(ref _changed, 0);
+            // A change that landed between the check above and clearing the flag
+            // means the writer is still going: put the flag back and wait.
+            if (_clock.Elapsed - TimeSpan.FromTicks(Interlocked.Read(ref _lastChangeTicks)) < Settle)
+            {
+                Interlocked.Exchange(ref _changed, 1);
+                return;
+            }
 
             // A host that deletes and rewrites the file can be caught in between.
             // The next write raises another change, so skipping is safe.
             if (!File.Exists(_config.ConfigFilePath)) return;
 
             _lastWrite = LastWrite();
-            _config.Reload();
+
+            // BepInEx saves the whole file every time a reload changes an entry
+            // (SaveOnConfigSet). Mid-reload that would write this mod's half-updated
+            // view over the host's file, possibly while the host is still writing it.
+            // A reload only ever reads.
+            var saveOnSet = _config.SaveOnConfigSet;
+            _config.SaveOnConfigSet = false;
+            try { _config.Reload(); }
+            finally { _config.SaveOnConfigSet = saveOnSet; }
+
             Reloaded?.Invoke();
         }
 
@@ -107,7 +123,9 @@ namespace MaiServer.Mods.Common
         private DateTime LastWrite()
         {
             try { return File.GetLastWriteTimeUtc(_config.ConfigFilePath); }
-            catch (IOException) { return DateTime.MinValue; }
+            // Anything at all (permissions, a vanished mount): treat it as "no file"
+            // and let the next poll try again, rather than failing the tick.
+            catch (Exception) { return DateTime.MinValue; }
         }
     }
 }

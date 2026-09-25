@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 failed=0
 while IFS= read -r proj; do
   echo "== $proj"
-  dotnet run --project "$proj" || failed=$((failed + 1))
+  # </dev/null: a test reading stdin would otherwise eat the rest of this list.
+  dotnet run --project "$proj" </dev/null || failed=$((failed + 1))
 done < <(find "games/${1:-}" -name '*.Tests.csproj' -not -path '*/obj/*' | sort)
 
 (( failed == 0 )) || { echo "$failed test project(s) failed" >&2; exit 1; }

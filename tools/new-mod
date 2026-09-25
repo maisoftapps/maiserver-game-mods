@@ -21,6 +21,8 @@ prop() { sed -nE "s#.*<$1>([^<]+)</$1>.*#\1#p" "$props" | head -1; }
 title=$(prop GameTitle); type=$(prop GameType); loader=$(prop LoaderPack)
 [[ -n "$title" && -n "$type" && -n "$loader" ]] || { echo "$props needs GameTitle, GameType and LoaderPack" >&2; exit 2; }
 lower=$(echo "$mod" | tr '[:upper:]' '[:lower:]')
+esc() { printf '%s' "$1" | sed -e 's/[\/&]/\\&/g'; }  # safe on a sed right-hand side
+title=$(esc "$title"); type=$(esc "$type"); loader=$(esc "$loader")
 
 cp -R templates/mod "$dest"
 find "$dest" -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.json' -o -name '*.md' \) -print0 |

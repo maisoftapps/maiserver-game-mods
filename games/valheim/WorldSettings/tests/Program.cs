@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using MaiServer.Mods.Testing;
@@ -120,9 +121,63 @@ return Check.Run(
         Check.Equal(KeyState.Absent, Reconciler.Wanted(flag, Override.Off)!.Value);
         Check.That(Reconciler.Wanted(pct, Settings.WorldDefault) is null);
         Check.That(Reconciler.Wanted(pct, -40) is null, "anything below 0 is WorldDefault");
-        Check.Equal("0", Reconciler.Wanted(pct, 0)!.Value.Value);
+        Check.Equal("10", Reconciler.Wanted(pct, 0)!.Value.Value);
         Check.Equal("1000", Reconciler.Wanted(pct, 5000)!.Value.Value);
+        Check.Equal("0", Reconciler.Wanted(level, 0)!.Value.Value);
         Check.Equal("10", Reconciler.Wanted(level, 12)!.Value.Value);
+        var raids = Settings.All.Single(s => s.Key == "eventrate");
+        Check.Equal("10", Reconciler.Wanted(raids, 0)!.Value.Value);
+        var size = Settings.All.Single(s => s.Key == "enemyspeedsize");
+        Check.Equal("300", Reconciler.Wanted(size, 1000)!.Value.Value);
+        Check.Equal("0", Reconciler.Wanted(Settings.All.Single(s => s.Key == "skillreductionrate"), 0)!.Value.Value);
+    }),
+
+    ("no setting's range lets a raid rate of 0 through", () =>
+    {
+        // 0 is not "raids off": the standalone-event path divides by it (review, 2026-09-25).
+        foreach (var s in Settings.All.Where(s => s.Kind != SettingKind.Flag))
+            Check.That(s.Min >= 0 && s.Max > s.Min, s.Name);
+        Check.That(Settings.All.Single(s => s.Key == "eventrate").Min > 0);
+    }),
+
+    ("a key the running game lacks is never applied", () =>
+    {
+        // A key the game does not know as a modifier would be saved into the world's .db.
+        var game = new HashSet<string>(gameKeys.Where(k => k != "fire"));
+        var present = Settings.Present(game);
+        Check.That(present.All(p => p.Key != "fire"));
+        Check.Equal(gameKeys.Length - 1, present.Count);
+        var plan = Reconciler.Plan(present, Want(("fire", Override.On)), Keys(), Keys(), new HashSet<string>());
+        Check.Equal(0, plan.Changes.Count);
+    }),
+
+    ("something else reverting a key over and over gets it paused, once", () =>
+    {
+        var churn = new ChurnGuard();
+        var t = TimeSpan.Zero;
+        var paused = 0;
+        for (var i = 0; i <= ChurnGuard.Limit + 3; i++, t += TimeSpan.FromSeconds(1))
+            if (churn.Record("enemydamage", "enemydamage 50", t)) paused++;
+        Check.Equal(1, paused);
+        Check.That(churn.IsPaused("enemydamage", t));
+        Check.That(!churn.IsPaused("enemydamage", t + ChurnGuard.Pause));
+        Check.That(!churn.IsPaused("nobuildcost", t), "other keys carry on");
+    }),
+
+    ("changing a setting back and forth is never mistaken for a fight", () =>
+    {
+        var churn = new ChurnGuard();
+        var t = TimeSpan.Zero;
+        for (var i = 0; i < 20; i++, t += TimeSpan.FromSeconds(1))
+            Check.That(!churn.Record("nobuildcost", i % 2 == 0 ? "nobuildcost" : "nobuildcost-off", t));
+    }),
+
+    ("re-applies spread over more than the window are not a fight", () =>
+    {
+        var churn = new ChurnGuard();
+        var t = TimeSpan.Zero;
+        for (var i = 0; i < 20; i++, t += TimeSpan.FromSeconds(20))
+            Check.That(!churn.Record("enemydamage", "enemydamage 50", t));
     }),
 
     ("world key lines parse the way the game reads them", () =>

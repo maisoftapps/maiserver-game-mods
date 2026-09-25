@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using BepInEx;
 using BepInEx.Configuration;
@@ -37,6 +38,9 @@ namespace MaiServer.Valheim.WorldSettings
         private GameBridge _bridge = null!;
         private LiveConfig? _live;
         private readonly List<(SettingSpec Spec, ConfigEntryBase Entry)> _entries = new();
+        private List<SettingSpec> _present = new();
+        private readonly ChurnGuard _churn = new();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private HashSet<string> _touched = new(StringComparer.Ordinal);
         private object? _world;
@@ -54,7 +58,11 @@ namespace MaiServer.Valheim.WorldSettings
         {
             _bridge = GameBridge.Bind();
 
-            foreach (var spec in Settings.All)
+            // Only what this game build has: see Settings.Present for why a
+            // removed key must never be applied.
+            var game = GameBridge.WorldModifierKeys();
+            _present = Settings.Present(game);
+            foreach (var spec in _present)
                 _entries.Add((spec, Bind(spec)));
 
             _live = new LiveConfig(Config, _log);
@@ -67,7 +75,6 @@ namespace MaiServer.Valheim.WorldSettings
 
             // The table is ours; the key list is the game's. Say so if they drift.
             var known = new HashSet<string>(Settings.All.Select(s => s.Key));
-            var game = GameBridge.WorldModifierKeys();
             var unmanaged = game.Where(k => !known.Contains(k)).ToList();
             var gone = known.Where(k => !game.Contains(k)).ToList();
             if (unmanaged.Count > 0) _log.Info("not managed, new in this build? " + string.Join(", ", unmanaged));
@@ -104,31 +111,53 @@ namespace MaiServer.Valheim.WorldSettings
             {
                 _world = world;
                 _touched = new HashSet<string>(StringComparer.Ordinal);
+                if (_bridge.ServerHandlesKeyBroadcast())
+                {
+                    _guard.Disable("this game build handles the key broadcast on the server, so applying would rewrite the world file");
+                    return;
+                }
             }
 
             var wanted = new Dictionary<string, KeyState?>(StringComparer.Ordinal);
             foreach (var (spec, entry) in _entries)
                 wanted[spec.Key] = Reconciler.Wanted(spec, entry.BoxedValue);
 
+            var now = _clock.Elapsed;
+            var active = _present.Where(s => !_churn.IsPaused(s.Key, now)).ToList();
             var plan = Reconciler.Plan(
-                Settings.All,
+                active,
                 wanted,
                 Reconciler.ParseLines(GameBridge.WorldKeys),
                 GameBridge.LiveKeys,
                 _touched);
 
-            foreach (var change in plan.Changes)
+            var applied = 0;
+            try
             {
-                if (change.Target.Present) _bridge.Add(change.Line);
-                else _bridge.Remove(change.Spec.Key);
+                foreach (var change in plan.Changes)
+                {
+                    if (change.Target.Present) _bridge.Add(change.Line);
+                    else _bridge.Remove(change.Spec.Key);
+                    applied++;
+                    _log.Applied(change.Describe());
+                    if (_churn.Record(change.Spec.Key, change.Line, now))
+                        _log.Warn($"something else keeps changing {change.Spec.Key}; leaving it alone for {ChurnGuard.Pause.TotalMinutes:0} minutes");
+                }
             }
-            if (plan.Changes.Count > 0) _bridge.SendToEveryone();
+            finally
+            {
+                // Whatever reached the server's key set reaches the players too,
+                // even when a later change threw.
+                if (applied > 0) _bridge.SendToEveryone();
+            }
 
             // Only after every change landed: a throw above leaves _touched as it
-            // was, so the next tick tries the same plan again.
-            _touched = plan.Touched;
-            foreach (var change in plan.Changes)
-                _log.Applied(change.Describe());
+            // was, so the next tick tries the same plan again. Paused keys keep
+            // whatever hold they had.
+            var touched = plan.Touched;
+            foreach (var key in _touched)
+                if (_churn.IsPaused(key, now)) touched.Add(key);
+            _touched = touched;
         }
 
         private ConfigEntryBase Bind(SettingSpec spec)
@@ -136,6 +165,8 @@ namespace MaiServer.Valheim.WorldSettings
             if (spec.Kind == SettingKind.Flag)
                 return Config.Bind(spec.Section, spec.Name, Override.WorldDefault, spec.Description);
 
+            // BepInEx ranges are one interval, so -1 (WorldDefault) and 0..Min-1
+            // are both inside it; Reconciler.Wanted raises the latter to Min.
             return Config.Bind(spec.Section, spec.Name, Settings.WorldDefault,
                 new ConfigDescription(spec.Description, new AcceptableValueRange<int>(Settings.WorldDefault, spec.Max)));
         }

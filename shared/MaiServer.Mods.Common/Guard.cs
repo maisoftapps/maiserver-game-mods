@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 
 namespace MaiServer.Mods.Common
 {
@@ -8,13 +10,17 @@ namespace MaiServer.Mods.Common
     /// in steady state is logged, and only a repeating one disables it, so one
     /// odd frame does not switch a mod off but a mod failing every tick stops
     /// filling the log.
+    ///
+    /// Failures are counted per entry point. A shared counter would be reset by
+    /// whichever entry point succeeds every frame, and the one failing every
+    /// second would warn forever without ever disabling.
     /// </summary>
     internal sealed class Guard
     {
         private const int FailuresBeforeDisable = 3;
 
         private readonly ModLog _log;
-        private int _consecutiveFailures;
+        private readonly Dictionary<string, int> _consecutiveFailures = new Dictionary<string, int>(StringComparer.Ordinal);
 
         public Guard(ModLog log) => _log = log;
 
@@ -35,20 +41,21 @@ namespace MaiServer.Mods.Common
             }
         }
 
-        /// <summary>Runs steady-state work, tolerating the odd failure.</summary>
+        /// <summary>Runs steady-state work, tolerating the odd failure of this entry point.</summary>
         public void Try(string what, Action work)
         {
             if (Disabled) return;
             try
             {
                 work();
-                _consecutiveFailures = 0;
+                _consecutiveFailures[what] = 0;
             }
             catch (Exception e)
             {
-                _consecutiveFailures++;
-                if (_consecutiveFailures >= FailuresBeforeDisable)
-                    Disable($"{what} failed {_consecutiveFailures} times in a row: {Describe(e)}");
+                _consecutiveFailures.TryGetValue(what, out var n);
+                _consecutiveFailures[what] = ++n;
+                if (n >= FailuresBeforeDisable)
+                    Disable($"{what} failed {n} times in a row: {Describe(e)}");
                 else
                     _log.Warn($"{what} failed, will retry: {Describe(e)}");
             }
@@ -61,6 +68,15 @@ namespace MaiServer.Mods.Common
             _log.Disabled(reason);
         }
 
-        private static string Describe(Exception e) => e.GetType().Name + ": " + e.Message;
+        /// <summary>
+        /// Reflection wraps the game's own exception in TargetInvocationException,
+        /// whose message says nothing. Report what actually went wrong.
+        /// </summary>
+        private static string Describe(Exception e)
+        {
+            while (e is TargetInvocationException && e.InnerException != null)
+                e = e.InnerException;
+            return e.GetType().Name + ": " + e.Message;
+        }
     }
 }
