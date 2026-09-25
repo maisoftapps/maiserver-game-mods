@@ -12,7 +12,10 @@ namespace MaiServer.Mods.Common
     internal static class StackWhere
     {
         // Mono and .NET both write "  at Type.Method (args) ..." or "  at Type.Method(args) ...".
-        private static readonly Regex Frame = new Regex(@"^\s*at\s+([^\s(]+)\s*\(", RegexOptions.Multiline);
+        private static readonly Regex Frame = new Regex(@"^\s*at\s+([^\s(]+)\s*\(");
+        // A game method another mod patched runs as a generated copy:
+        // "  at (wrapper dynamic-method) ZoneSystem.DMD<ZoneSystem::SendGlobalKeys>(ZoneSystem,long)".
+        private static readonly Regex Patched = new Regex(@"DMD<([^>]+)>");
 
         /// <summary>
         /// The innermost frames, innermost first, joined with " &lt; " (read: "called
@@ -22,11 +25,13 @@ namespace MaiServer.Mods.Common
         {
             if (string.IsNullOrEmpty(stackTrace)) return "";
             var names = new List<string>();
-            foreach (Match m in Frame.Matches(stackTrace))
+            foreach (var line in stackTrace!.Split('\n'))
             {
+                var patched = Patched.Match(line);
+                var m = patched.Success ? null : Frame.Match(line);
+                var name = patched.Success ? patched.Groups[1].Value.Replace("::", ".") : m!.Success ? m.Groups[1].Value : null;
                 // Reflection's own frames say only that we called the game by reflection.
-                var name = m.Groups[1].Value;
-                if (name.StartsWith("System.Reflection.", System.StringComparison.Ordinal)) continue;
+                if (name == null || name.StartsWith("System.Reflection.", System.StringComparison.Ordinal)) continue;
                 names.Add(name);
                 if (names.Count == frames) break;
             }

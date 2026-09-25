@@ -102,6 +102,9 @@ namespace MaiServer.Valheim.WorldSettings
             if (Time.unscaledTime < _nextApply) return;
             _nextApply = Time.unscaledTime + (float)ApplyEvery.TotalSeconds;
             _guard.Try("apply", Apply);
+            // At one a second, thirty in a row is half a minute of players out of
+            // step with the server, which is when it should stop and say so.
+            if (_sendOwed) _guard.Try("send the settings to players", SendOwed, failuresBeforeDisable: 30);
         }
 
         private void OnDestroy() => _live?.Dispose();
@@ -147,21 +150,16 @@ namespace MaiServer.Valheim.WorldSettings
                     else _bridge.Remove(change.Spec.Key);
                     applied++;
                     _log.Applied(change.Describe());
-                    if (_churn.Record(change.Spec.Key, change.Line, now))
+                    if (_churn.Record(change.Spec.Key, change.ChurnToken, now))
                         _log.Warn($"something else keeps changing {change.Spec.Key}; leaving it alone for {ChurnGuard.Pause.TotalMinutes:0} minutes");
                 }
             }
             finally
             {
-                // Whatever reached the server's key set reaches the players too,
-                // even when a later change threw, and a send owed from an earlier
-                // tick goes now.
+                // Whatever reached the server's key set is owed to the players, even
+                // when a later change threw. Sent as its own step (SendOwed), so a
+                // failing send neither hides this exception nor stops enforcement.
                 if (applied > 0) _sendOwed = true;
-                if (_sendOwed)
-                {
-                    _bridge.SendToEveryone();
-                    _sendOwed = false;
-                }
             }
 
             // Only after every change landed: a throw above leaves _touched as it
@@ -171,6 +169,13 @@ namespace MaiServer.Valheim.WorldSettings
             foreach (var key in _touched)
                 if (_churn.IsPaused(key, now)) touched.Add(key);
             _touched = touched;
+        }
+
+        private void SendOwed()
+        {
+            if (!GameBridge.ServerReady) return;
+            _bridge.SendToEveryone();
+            _sendOwed = false;
         }
 
         private ConfigEntryBase Bind(SettingSpec spec)

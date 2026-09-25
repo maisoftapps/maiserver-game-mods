@@ -11,7 +11,9 @@ namespace MaiServer.Mods.Common
     /// [maiServer.WorldSettings] applied: nobuildcost on
     /// [maiServer.WorldSettings] untested build l-1.0.16: running, report issues at https://…
     /// [maiServer.WorldSettings] disabled: reason
+    /// [maiServer.Base] event {"v":1,"type":"join",...}
     /// </code>
+    /// An event line carries one JSON object, for a host to read by machine.
     /// </summary>
     internal sealed class ModLog
     {
@@ -35,6 +37,9 @@ namespace MaiServer.Mods.Common
         public void Disabled(string reason) => _log.LogError($"{_tag} disabled: {reason}");
 
         public void Info(string message) => _log.LogInfo($"{_tag} {message}");
+
+        /// <summary>One structured event: a single-line JSON object, versioned by its own "v".</summary>
+        public void Event(string json) => _log.LogInfo($"{_tag} event {json}");
 
         public void Warn(string message) => _log.LogWarning($"{_tag} {message}");
     }

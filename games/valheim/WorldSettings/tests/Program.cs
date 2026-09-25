@@ -230,6 +230,62 @@ return Check.Run(
         Check.Equal("A.B.C", MaiServer.Mods.Common.StackWhere.Of(net, 1));
     }),
 
+    ("reflection frames are left out even when there is room for them", () =>
+    {
+        const string mono =
+            "  at ZoneSystem.SendGlobalKeys (System.Int64 peer) [0x00021] in <abc>:0 \n" +
+            "  at (wrapper managed-to-native) System.Reflection.RuntimeMethodInfo.InternalInvoke(System.Reflection.RuntimeMethodInfo,object,object[],System.Exception&)\n" +
+            "  at System.Reflection.RuntimeMethodInfo.Invoke (System.Object obj) [0x0006a] in <def>:0 \n" +
+            "  at MaiServer.Valheim.WorldSettings.Plugin.Apply () [0x00001] in <ghi>:0 ";
+        Check.Equal("ZoneSystem.SendGlobalKeys < MaiServer.Valheim.WorldSettings.Plugin.Apply", MaiServer.Mods.Common.StackWhere.Of(mono));
+    }),
+
+    ("a game method another mod patched is still named", () =>
+    {
+        const string patched =
+            "  at ServersideQoL.Processors.PortalProcessor.UpdateTeleportableItems () [0x00093] in <x>:0 \n" +
+            "  at (wrapper dynamic-method) ZoneSystem.DMD<ZoneSystem::SendGlobalKeys>(ZoneSystem,long)\n";
+        Check.Equal("ServersideQoL.Processors.PortalProcessor.UpdateTeleportableItems < ZoneSystem.SendGlobalKeys",
+            MaiServer.Mods.Common.StackWhere.Of(patched));
+    }),
+
+    // ---- the churn guard's view of a change -------------------------------------
+
+    ("removing a key has a churn token, where it has no line", () =>
+    {
+        var spec = Settings.All.Single(s => s.Key == "nobuildcost");
+        var off = new KeyChange(spec, KeyState.Absent, restoringWorld: true);
+        Check.Equal("-nobuildcost", off.ChurnToken);
+        Check.Equal("nobuildcost back to the world's own setting (off)", off.Describe());
+        var on = new KeyChange(spec, KeyState.Of(""), restoringWorld: false);
+        Check.Equal("nobuildcost", on.ChurnToken);
+        Check.Equal("nobuildcost", on.Line);
+    }),
+
+    ("switching a flag on and off is never mistaken for a fight", () =>
+    {
+        var guard = new ChurnGuard();
+        var t = TimeSpan.Zero;
+        for (var i = 0; i < 12; i++)
+        {
+            t += TimeSpan.FromSeconds(1);
+            Check.That(!guard.Record("nobuildcost", i % 2 == 0 ? "nobuildcost" : "-nobuildcost", t), $"toggle {i}");
+        }
+    }),
+
+    ("something that keeps putting back a key held off is paused, like any other fight", () =>
+    {
+        var guard = new ChurnGuard();
+        var t = TimeSpan.Zero;
+        var paused = false;
+        for (var i = 0; i < ChurnGuard.Limit + 1; i++)
+        {
+            t += TimeSpan.FromSeconds(1);
+            paused |= guard.Record("nobuildcost", "-nobuildcost", t);
+        }
+        Check.That(paused);
+    }),
+
     ("no stack, no location", () =>
     {
         Check.Equal("", MaiServer.Mods.Common.StackWhere.Of(null));

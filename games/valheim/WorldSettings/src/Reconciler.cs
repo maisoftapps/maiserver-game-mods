@@ -63,8 +63,22 @@ namespace MaiServer.Valheim.WorldSettings
         /// <summary>True when the setting went back to WorldDefault and this puts the world's value back.</summary>
         public bool RestoringWorld { get; }
 
-        /// <summary>The line the game stores: "nobuildcost", "enemydamage 50".</summary>
-        public string Line => Target.Value.Length == 0 ? Spec.Key : Spec.Key + " " + Target.Value;
+        /// <summary>
+        /// The line the game stores: "nobuildcost", "enemydamage 50". Only a key
+        /// being set has one; an absent key has no value at all.
+        /// </summary>
+        public string Line => Target.Present
+            ? (Target.Value.Length == 0 ? Spec.Key : Spec.Key + " " + Target.Value)
+            : throw new InvalidOperationException($"{Spec.Key} is being removed, so it has no line");
+
+        /// <summary>
+        /// What ChurnGuard compares, one per distinct outcome. Not <see cref="Line"/>:
+        /// removing a flag and setting it would otherwise both read "nobuildcost",
+        /// so switching it on and off would look like one value re-applied and get
+        /// paused. (BTX 2, 2026-09-25: reading Line for a removal threw after every
+        /// switch-off, right after the applied: line.)
+        /// </summary>
+        public string ChurnToken => Target.Present ? Line : "-" + Spec.Key;
 
         public string Describe()
         {

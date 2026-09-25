@@ -2,12 +2,15 @@
 
 ## 0.1.2
 
-- A change that reached the server but not the players is sent again on the
-  next tick, until it goes through. Before, a failed send was never retried,
-  because the change itself had already landed, so players kept the old
-  setting until they rejoined.
-- Failure lines say where the failure happened, not only what it was
-  (shared code).
+- Fixed: switching a setting off, or back to the world's own setting, threw
+  an error right after applying it (the change itself landed). Three at once
+  would have switched the mod off. The guard against fighting another mod
+  now tracks a removal as its own value, so switching a flag on and off is
+  still never mistaken for a fight.
+- Sending the settings to players is its own step: a send that fails is
+  retried until it goes through, and never stops the settings being applied.
+- Failure lines say where the failure happened, including in game methods
+  another mod has patched (shared code).
 
 ## 0.1.1
 
