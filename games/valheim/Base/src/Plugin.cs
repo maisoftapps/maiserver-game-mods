@@ -8,14 +8,16 @@ using UnityEngine;
 namespace MaiServer.Valheim.Base
 {
     /// <summary>
-    /// Who is on the server, written to the console as structured event lines a
-    /// host can read by machine: joins, leaves, and the full player list. Each
-    /// player comes with their name, their platform id (what the game's ban,
-    /// admin and permitted lists hold), and on crossplay servers the PlayFab
-    /// account the network connected, which their game does not get to choose.
+    /// Who is on the server, in a status file a host reads by machine
+    /// (BepInEx/maiServer/status.json): each player's name, their platform id
+    /// (what the game's ban, admin and permitted lists hold), and on crossplay
+    /// servers the PlayFab account the network connected, which their game does
+    /// not get to choose.
     ///
-    /// It changes nothing in the game (contract rule 2 holds trivially), patches
-    /// nothing, and only reads the server's own list of connections.
+    /// A file, not console lines: players control text the game prints to the
+    /// console, and can forge a line with it (see Roster). It changes nothing in
+    /// the game (contract rule 2 holds trivially), patches nothing, and only reads
+    /// the server's own list of connections.
     /// </summary>
     [BepInPlugin(Guid, DisplayName, Version)]
     public sealed class Plugin : BaseUnityPlugin
@@ -33,10 +35,13 @@ namespace MaiServer.Valheim.Base
         private Guard _guard = null!;
         private LiveConfig? _live;
         private ConfigEntry<bool> _enabled = null!;
-        private ConfigEntry<int> _listEvery = null!;
+        private ConfigEntry<int> _writeEvery = null!;
         private Roster _roster = null!;
+        private StatusFile _file = null!;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private float _nextLook;
+        private bool _reporting;
+        private bool _peerWarned;
 
         private void Awake()
         {
@@ -48,25 +53,29 @@ namespace MaiServer.Valheim.Base
         // Not named Start: Unity would call a method of that name a second time.
         private void Initialise()
         {
+            GameBridge.Bind();
+
             _enabled = Config.Bind("General", "Enabled", true,
-                "On: joins, leaves and the player list are written to the server console as event lines. It changes nothing in the game.");
-            _listEvery = Config.Bind("General", "ListEverySeconds", 60,
+                "On: who is on the server is kept in BepInEx/maiServer/status.json, for your host or tools to read. It changes nothing in the game.");
+            _writeEvery = Config.Bind("General", "WriteEverySeconds", 60,
                 new ConfigDescription(
-                    "The full player list is written whenever it changes, and at least this often, so a reader that missed the start still learns who is on.",
+                    "The file is rewritten whenever the list changes, and at least this often, so its time stamp also says the server is up.",
                     new AcceptableValueRange<int>(10, 3600)));
-            _roster = new Roster(TimeSpan.FromSeconds(_listEvery.Value));
+            _roster = new Roster(TimeSpan.FromSeconds(_writeEvery.Value));
+            _file = new StatusFile(Paths.BepInExRootPath);
 
             _live = new LiveConfig(Config, _log);
             _live.Reloaded += () =>
             {
-                _roster.ListEvery = TimeSpan.FromSeconds(_listEvery.Value);
-                _log.Applied($"settings {(_enabled.Value ? "on" : "off")}, list every {_listEvery.Value} s");
+                _roster.WriteEvery = TimeSpan.FromSeconds(_writeEvery.Value);
+                _log.Applied($"settings {(_enabled.Value ? "on" : "off")}, written at least every {_writeEvery.Value} s");
             };
 
             var build = GameBridge.Build;
             _log.Ready(Version, "Valheim", build);
             if (!BuildCheck.IsTested(build, TestedBuilds))
                 _log.Untested(build, IssuesUrl);
+            _log.Info("players: " + _file.Location);
         }
 
         private void Update()
@@ -79,13 +88,48 @@ namespace MaiServer.Valheim.Base
             _guard.Try("look", Look);
         }
 
-        private void OnDestroy() => _live?.Dispose();
+        private void OnDestroy()
+        {
+            _live?.Dispose();
+            // The server is shutting down: say so, rather than leave a list that
+            // looks current until its time stamp goes stale.
+            if (_reporting)
+            {
+                try { _file.Write(_roster.Stopped(DateTime.UtcNow)); }
+                catch (Exception e) { _log.Warn("could not mark the player list stopped: " + e.Message); }
+            }
+        }
 
         private void Look()
         {
-            if (!_enabled.Value || !GameBridge.ServerReady) return;
-            foreach (var e in _roster.Update(GameBridge.Players(), _clock.Elapsed, DateTime.UtcNow))
-                _log.Event(e);
+            if (!_enabled.Value)
+            {
+                if (!_reporting) return;
+                _file.Write(_roster.Stopped(DateTime.UtcNow));
+                _roster.Reset();
+                _reporting = false;
+                return;
+            }
+            if (!GameBridge.ServerReady) return;
+
+            var failures = 0;
+            Exception? first = null;
+            var players = GameBridge.Players(e =>
+            {
+                failures++;
+                first ??= e;
+            });
+            if (failures > 0 && !_peerWarned)
+            {
+                _peerWarned = true;
+                _log.Warn($"could not read {failures} player(s), left out of the list: {first!.GetType().Name}: {first.Message}");
+            }
+            else if (failures == 0) _peerWarned = false;
+
+            var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow);
+            if (contents == null) return;
+            _file.Write(contents);
+            _reporting = true;
         }
     }
 }

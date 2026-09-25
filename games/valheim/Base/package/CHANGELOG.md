@@ -2,4 +2,4 @@
 
 ## 0.1.0
 
-- First build: join, leave and players events, format version 1.
+- First build: `BepInEx/maiServer/status.json`, format version 1.

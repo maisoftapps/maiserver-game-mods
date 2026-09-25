@@ -25,9 +25,10 @@ namespace MaiServer.Valheim.Base
                     case '\r': b.Append("\\r"); break;
                     case '\t': b.Append("\\t"); break;
                     default:
-                        // Control characters, and the two line separators some readers
-                        // treat as newlines: one event must stay one line.
-                        if (c < 0x20 || c == '\u2028' || c == '\u2029')
+                        // Control characters, and the line separators some readers treat
+                        // as newlines, so the file stays one clean line per value.
+                        // DEL and the C1 range too: some line readers split on U+0085.
+                        if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == '\u2028' || c == '\u2029')
                             b.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                         else b.Append(c);
                         break;

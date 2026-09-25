@@ -12,5 +12,6 @@
   <ItemGroup>
     <Compile Include="../src/Roster.cs" Link="src/Roster.cs" />
     <Compile Include="../src/Json.cs" Link="src/Json.cs" />
+    <Compile Include="../src/StatusFile.cs" Link="src/StatusFile.cs" />
   </ItemGroup>
 </Project>

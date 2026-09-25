@@ -9,10 +9,10 @@
   ],
   "settings": {
     "General:Enabled": {
-      "label": "Player events in the console"
+      "label": "Keep the player list file"
     },
-    "General:ListEverySeconds": {
-      "label": "Player list at least every (s)"
+    "General:WriteEverySeconds": {
+      "label": "Rewrite at least every (s)"
     }
   }
 }

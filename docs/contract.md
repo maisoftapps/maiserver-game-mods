@@ -49,11 +49,17 @@ without guessing.
 [maiServer.<Mod>] applied: <what changed>
 [maiServer.<Mod>] untested build <build>: running, report issues at <url>
 [maiServer.<Mod>] disabled: <reason>
-[maiServer.<Mod>] event <one JSON object on one line, with its format version in "v">
 ```
 
 A host reads a mod's health from these without knowing anything else about
 it. Their wording is part of the contract (`shared/MaiServer.Mods.Common/ModLog.cs`).
+
+**Console lines are for people, never for a machine to decide on.** Players
+control text the game prints to the console (a character name; on Valheim
+crossplay, even the platform id, before the password check), and a line break
+in it prints a forged line of their choosing, these health lines included. A
+host may show them; it must not act on them. Anything a host acts on goes in a
+file only the mod writes (Base: `BepInEx/maiServer/status.json`).
 
 ## 7. One DLL, one dependency
 

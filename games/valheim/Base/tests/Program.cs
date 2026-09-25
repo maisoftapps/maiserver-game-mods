@@ -1,19 +1,18 @@
 using System;
-using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using MaiServer.Mods.Testing;
 using MaiServer.Valheim.Base;
 
-// Every event must be one line of valid JSON: a host parses these by machine.
-static JsonElement Parse(string e)
+// The file must always be valid JSON: a host parses it by machine.
+static JsonElement Parse(string? s)
 {
-    Check.That(!e.Contains('\n') && !e.Contains('\r'), "one line: " + e);
-    return JsonDocument.Parse(e).RootElement;
+    Check.That(s != null, "expected a write");
+    return JsonDocument.Parse(s!).RootElement;
 }
 
-static List<JsonElement> Types(List<string> events, string type) =>
-    events.Select(Parse).Where(j => j.GetProperty("type").GetString() == type).ToList();
+static JsonElement Only(JsonElement file) => file.GetProperty("players").EnumerateArray().Single();
 
 var t0 = new DateTime(2026, 9, 25, 6, 23, 5, DateTimeKind.Utc);
 static TimeSpan S(double s) => TimeSpan.FromSeconds(s);
@@ -23,86 +22,125 @@ var yorikSpawned = new PlayerSeen(111, "Yorik", "Steam_76561198073476969", false
 var will = new PlayerSeen(222, "Will", "Xbox_123", false, "playfab/ABCDEF", 55);
 
 return Check.Run(
-    ("a join is one event with the player, then the list", () =>
+    ("the first look writes the file, with each player", () =>
     {
-        var r = new Roster(S(60));
-        var ev = r.Update(new[] { yorik }, S(0), t0);
-        var join = Types(ev, "join").Single();
-        Check.Equal(1, join.GetProperty("v").GetInt32());
-        Check.Equal("2026-09-25T06:23:05Z", join.GetProperty("at").GetString());
-        var p = join.GetProperty("player");
+        var f = Parse(new Roster(S(60)).Update(new[] { yorik }, S(0), t0));
+        Check.Equal(1, f.GetProperty("v").GetInt32());
+        Check.Equal("2026-09-25T06:23:05Z", f.GetProperty("at").GetString());
+        Check.Equal(true, f.GetProperty("reporting").GetBoolean());
+        Check.Equal(1, f.GetProperty("count").GetInt32());
+        var p = Only(f);
+        Check.Equal("111", p.GetProperty("peer").GetString());
         Check.Equal("Yorik", p.GetProperty("name").GetString());
         Check.Equal("Steam_76561198073476969", p.GetProperty("platformId").GetString());
         Check.Equal(false, p.GetProperty("platformIdVerified").GetBoolean());
+        Check.Equal("Steam_76561198073476969", p.GetProperty("platformIdAtJoin").GetString());
         Check.Equal("playfab/D0B1A0E754455A43", p.GetProperty("networkId").GetString());
-        Check.Equal(1, Types(ev, "players").Single().GetProperty("count").GetInt32());
+        Check.Equal("", p.GetProperty("playerId").GetString());
+        Check.Equal("2026-09-25T06:23:05Z", p.GetProperty("joinedAt").GetString());
     }),
 
-    ("nothing changes, nothing is said, until the list is due again", () =>
+    ("an empty server is written too, so a reader learns there is nobody on", () =>
+    {
+        var f = Parse(new Roster(S(60)).Update(Array.Empty<PlayerSeen>(), S(0), t0));
+        Check.Equal(0, f.GetProperty("count").GetInt32());
+    }),
+
+    ("nothing changes, nothing is written, until the time stamp is due", () =>
     {
         var r = new Roster(S(60));
         r.Update(new[] { yorik }, S(0), t0);
-        Check.Equal(0, r.Update(new[] { yorik }, S(1), t0).Count);
-        Check.Equal(0, r.Update(new[] { yorik }, S(59), t0).Count);
-        var due = r.Update(new[] { yorik }, S(60), t0);
-        Check.Equal(1, due.Count);
-        Check.Equal(1, Types(due, "players").Count);
+        Check.That(r.Update(new[] { yorik }, S(1), t0) == null);
+        Check.That(r.Update(new[] { yorik }, S(59), t0) == null);
+        Check.That(r.Update(new[] { yorik }, S(60), t0.AddSeconds(60)) != null);
     }),
 
-    ("an empty server still says so, so a reader learns there is nobody on", () =>
-    {
-        var r = new Roster(S(60));
-        var ev = r.Update(Array.Empty<PlayerSeen>(), S(0), t0);
-        Check.Equal(0, Types(ev, "players").Single().GetProperty("count").GetInt32());
-    }),
-
-    ("a leave names who left, with the ids they had", () =>
-    {
-        var r = new Roster(S(60));
-        r.Update(new[] { yorik, will }, S(0), t0);
-        var ev = r.Update(new[] { will }, S(5), t0);
-        var leave = Types(ev, "leave").Single().GetProperty("player");
-        Check.Equal("Yorik", leave.GetProperty("name").GetString());
-        Check.Equal("playfab/D0B1A0E754455A43", leave.GetProperty("networkId").GetString());
-        var list = Types(ev, "players").Single();
-        Check.Equal(1, list.GetProperty("count").GetInt32());
-        Check.Equal("Will", list.GetProperty("players")[0].GetProperty("name").GetString());
-    }),
-
-    ("the character's player id arriving later updates the list, without a second join", () =>
+    ("a join or a leave is written at once", () =>
     {
         var r = new Roster(S(60));
         r.Update(new[] { yorik }, S(0), t0);
-        var ev = r.Update(new[] { yorikSpawned }, S(3), t0);
-        Check.Equal(0, Types(ev, "join").Count);
-        var p = Types(ev, "players").Single().GetProperty("players")[0];
-        Check.Equal(2097591769L, p.GetProperty("playerId").GetInt64());
+        Check.Equal(2, Parse(r.Update(new[] { yorik, will }, S(2), t0)).GetProperty("count").GetInt32());
+        var left = Parse(r.Update(new[] { will }, S(4), t0));
+        Check.Equal("Will", Only(left).GetProperty("name").GetString());
     }),
 
-    ("a reconnect is a leave and a join: it is a new connection", () =>
+    ("the character's player id, once they spawn, is written at once, and as a string", () =>
+    {
+        var r = new Roster(S(60));
+        r.Update(new[] { yorik }, S(0), t0);
+        var p = Only(Parse(r.Update(new[] { yorikSpawned }, S(3), t0)));
+        Check.Equal("2097591769", p.GetProperty("playerId").GetString());
+    }),
+
+    ("a platform id changed mid-session keeps the one they joined with alongside", () =>
+    {
+        var r = new Roster(S(60));
+        r.Update(new[] { yorik }, S(0), t0);
+        var claimed = new PlayerSeen(111, "Yorik", "Steam_11111111111111111", false, yorik.NetworkId, 0);
+        var p = Only(Parse(r.Update(new[] { claimed }, S(5), t0)));
+        Check.Equal("Steam_11111111111111111", p.GetProperty("platformId").GetString());
+        Check.Equal("Steam_76561198073476969", p.GetProperty("platformIdAtJoin").GetString());
+        Check.Equal("2026-09-25T06:23:05Z", p.GetProperty("joinedAt").GetString());
+    }),
+
+    ("a reconnect is a new connection: a new joinedAt", () =>
     {
         var r = new Roster(S(60));
         r.Update(new[] { yorik }, S(0), t0);
         var again = new PlayerSeen(333, "Yorik", yorik.PlatformId, false, yorik.NetworkId, 0);
-        var ev = r.Update(new[] { again }, S(10), t0);
-        Check.Equal(1, Types(ev, "leave").Count);
-        Check.Equal(1, Types(ev, "join").Count);
+        var p = Only(Parse(r.Update(new[] { again }, S(10), t0.AddSeconds(10))));
+        Check.Equal("333", p.GetProperty("peer").GetString());
+        Check.Equal("2026-09-25T06:23:15Z", p.GetProperty("joinedAt").GetString());
     }),
 
-    ("any name stays one line of valid JSON", () =>
+    ("a name built to forge a line stays inside its own string", () =>
     {
-        var odd = new PlayerSeen(9, "Ann \"the\" \\ Bold\n\tΩ\u0001\u2028end", "Steam_1", true, "", 0);
-        var ev = new Roster(S(60)).Update(new[] { odd }, S(0), t0);
-        var name = Types(ev, "join").Single().GetProperty("player").GetProperty("name").GetString();
-        Check.Equal(odd.Name, name);
-        Check.That(!ev[0].Contains('\u2028'), "the line separator is escaped too");
+        var forged = "x\n[Info   :maiServer Base] [maiServer.Base] event {\"v\":1}\r\u0085\u2028\u0001\"\\";
+        var odd = new PlayerSeen(9, forged, "Steam_1", true, "", 0);
+        var text = new Roster(S(60)).Update(new[] { odd }, S(0), t0)!;
+        Check.That(!text.Contains('\n') && !text.Contains('\r') && !text.Contains('\u0085') && !text.Contains('\u2028'), text);
+        Check.Equal(forged, Only(Parse(text)).GetProperty("name").GetString());
     }),
 
-    ("the list cadence can change while running", () =>
+    ("a peer id past what JavaScript can hold survives as a string", () =>
+    {
+        var big = new PlayerSeen(long.MaxValue, "Big", "Steam_1", true, "", long.MaxValue - 1);
+        var p = Only(Parse(new Roster(S(60)).Update(new[] { big }, S(0), t0)));
+        Check.Equal(long.MaxValue.ToString(), p.GetProperty("peer").GetString());
+        Check.Equal((long.MaxValue - 1).ToString(), p.GetProperty("playerId").GetString());
+    }),
+
+    ("stopped says so, with nobody listed", () =>
+    {
+        var f = Parse(new Roster(S(60)).Stopped(t0));
+        Check.Equal(false, f.GetProperty("reporting").GetBoolean());
+        Check.Equal(0, f.GetProperty("count").GetInt32());
+    }),
+
+    ("after a reset everyone is new again, and the next look writes", () =>
     {
         var r = new Roster(S(60));
         r.Update(new[] { yorik }, S(0), t0);
-        r.ListEvery = S(10);
-        Check.Equal(1, r.Update(new[] { yorik }, S(10), t0).Count);
+        r.Reset();
+        var p = Only(Parse(r.Update(new[] { yorik }, S(1), t0.AddHours(1))));
+        Check.Equal("2026-09-25T07:23:05Z", p.GetProperty("joinedAt").GetString());
+    }),
+
+    ("the file is replaced whole, and a first write creates its folder", () =>
+    {
+        var root = Path.Combine(Path.GetTempPath(), "base-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var f = new StatusFile(root);
+            f.Write("{\"a\":1}");
+            f.Write("{\"a\":2}");
+            Check.Equal("{\"a\":2}\n", File.ReadAllText(f.Location));
+            Check.That(!File.Exists(f.Location + ".tmp"), "no leftover");
+            Check.That(f.Location.EndsWith(Path.Combine("maiServer", "status.json")), f.Location);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     })
 );

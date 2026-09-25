@@ -1,32 +1,54 @@
 # Base
 
-Who is on your server, written to the server console as lines a program can
-read: a line when someone joins, a line when they leave, and the full player
-list whenever it changes and at least once a minute.
+Who is on your server, in a file your host, a bot or a script can read:
+`BepInEx/maiServer/status.json`, rewritten whenever someone joins or leaves,
+and at least once a minute so its time stamp also says the server is up.
 
 - **Server only.** Players install nothing. Crossplay players join as normal.
 - **Changes nothing in the game.** It only reads the server's own list of
   connections, and patches nothing.
-- **Made for hosts and tools.** A panel, a bot or a script can show who is on
-  without guessing from the game's own log lines, which change between
-  updates. Each line is versioned, and fields are only ever added.
+- **A file, not console lines.** Players control text the game prints to the
+  console (their character name, and on crossplay their platform id), and a
+  line break in it prints a forged line. Nobody but this mod writes the file.
 
-## What a line looks like
+## The file
 
+```json
+{
+  "v": 1,
+  "at": "2026-09-25T06:23:05Z",
+  "reporting": true,
+  "count": 1,
+  "players": [
+    {
+      "peer": "111",
+      "name": "Yorik",
+      "platformId": "Steam_76561198073476969",
+      "platformIdVerified": false,
+      "platformIdAtJoin": "Steam_76561198073476969",
+      "networkId": "playfab/D0B1A0E754455A43",
+      "playerId": "2097591769",
+      "joinedAt": "2026-09-25T06:23:05Z"
+    }
+  ]
+}
 ```
-[maiServer.Base] event {"v":1,"type":"join","at":"2026-09-25T06:23:05Z","player":{"name":"Yorik","platformId":"Steam_76561198073476969","platformIdVerified":false,"networkId":"playfab/D0B1A0E754455A43","playerId":0,"peer":111}}
-[maiServer.Base] event {"v":1,"type":"players","at":"2026-09-25T06:23:05Z","count":1,"players":[...]}
-[maiServer.Base] event {"v":1,"type":"leave","at":"2026-09-25T07:01:39Z","player":{...}}
-```
 
-- `platformId` is what the game's ban, admin and permitted lists hold.
-  `platformIdVerified` says whether the game checked it: Steam connections
-  are checked with a session ticket; on a crossplay server the player's own
-  game says what it is.
+- `platformId` is what the game's ban, admin and permitted lists hold, always
+  as `Steam_…`, `Xbox_…` and so on. `platformIdVerified` says whether the game
+  checked it: Steam connections are checked with a session ticket. On a
+  crossplay server the player's own game says what it is, **and can change it
+  mid-session**; the game checks admin rights against the current one.
+  `platformIdAtJoin` is kept alongside so you can see when they differ.
 - `networkId`, on crossplay servers, is the PlayFab account the network
-  connected. The player's game does not choose it.
-- `playerId` is the character's id, known once they spawn (0 before).
-- `peer` is this connection; a reconnect gets a new one.
+  connected. The player's game cannot choose it, so it proves "the same
+  account as last time". It does not prove who someone is: anyone can make a
+  new account.
+- `playerId` is the character's id (what tombstones and beds belong to), empty
+  until they spawn. `peer` is this connection; a reconnect gets a new one. Ids
+  are strings, because they do not fit in a JavaScript number.
+- `reporting` is false when the mod is switched off or the server has shut
+  down. Fields are only ever added; a change of meaning is a new `v`.
 
 ## Settings
 
@@ -35,8 +57,8 @@ server is running.
 
 | Setting | Default | What it does |
 |---|---|---|
-| Enabled | true | Writes the event lines. |
-| ListEverySeconds | 60 | The full list is written when it changes, and at least this often (10 to 3600). |
+| Enabled | true | Keeps the file. Off: it says `"reporting": false`. |
+| WriteEverySeconds | 60 | The file is rewritten when the list changes, and at least this often (10 to 3600). |
 
 ---
 

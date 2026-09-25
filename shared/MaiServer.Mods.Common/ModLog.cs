@@ -11,9 +11,11 @@ namespace MaiServer.Mods.Common
     /// [maiServer.WorldSettings] applied: nobuildcost on
     /// [maiServer.WorldSettings] untested build l-1.0.16: running, report issues at https://…
     /// [maiServer.WorldSettings] disabled: reason
-    /// [maiServer.Base] event {"v":1,"type":"join",...}
     /// </code>
-    /// An event line carries one JSON object, for a host to read by machine.
+    /// These are for people and for health at a glance. Never let a machine DECIDE
+    /// anything on a console line: players control text the game prints there (a
+    /// character name, a crossplay platform id), and a line break in it prints a
+    /// forged line. Anything a host acts on goes in a file only the mod writes.
     /// </summary>
     internal sealed class ModLog
     {
@@ -38,12 +40,6 @@ namespace MaiServer.Mods.Common
 
         public void Info(string message) => _log.LogInfo($"{_tag} {message}");
 
-        /// <summary>
-        /// One structured event: a single-line JSON object, versioned by its own "v".
-        /// The caller passes it encoded and on one line (Base's Json escapes every
-        /// line break); a host reads one event per line.
-        /// </summary>
-        public void Event(string json) => _log.LogInfo($"{_tag} event {json}");
 
         public void Warn(string message) => _log.LogWarning($"{_tag} {message}");
     }

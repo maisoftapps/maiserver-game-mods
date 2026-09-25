@@ -2,7 +2,7 @@
   "name": "Base",
   "version_number": "0.1.0",
   "website_url": "https://maiserver.com",
-  "description": "Who is on your server, as machine-readable lines in the console: joins, leaves and the player list. Server only.",
+  "description": "Who is on your server, in a file your host or tools can read: names, platform ids, and on crossplay the network account. Server only.",
   "dependencies": [
     "denikson-BepInExPack_Valheim-5.4.2350"
   ]

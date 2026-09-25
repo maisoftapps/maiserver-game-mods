@@ -8,7 +8,7 @@ telemetry, and they work on any host.
 |---|---|---|
 | Valheim | [WorldSettings](games/valheim/WorldSettings/package/README.md) | Every world modifier as a live server setting: no build cost, carry weight, death penalty, raids and more. |
 | Valheim | [DeathRecall](games/valheim/DeathRecall/package/README.md) | Emote to travel: cry to go back to your tombstone, thumbs up to go home to your bed. |
-| Valheim | [Base](games/valheim/Base/package/README.md) | Who is on your server, as machine-readable lines in the console: joins, leaves and the player list. |
+| Valheim | [Base](games/valheim/Base/package/README.md) | Who is on your server, in a file your host or tools can read: names, platform ids, and on crossplay the network account. |
 
 Every mod follows [the contract](docs/contract.md): server only, changes
 nothing until asked, never takes a server down, applies config changes live,
