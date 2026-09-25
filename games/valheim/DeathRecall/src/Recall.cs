@@ -240,8 +240,8 @@ namespace MaiServer.Valheim.DeathRecall
             public TimeSpan SentAt;
             public Vec3 Target;
             public string TargetId = "";
-            // Where that trip set off from, to become the way back if it arrives.
-            public Vec3 PendingFrom;
+            // Where a trip home set off from, to become the way back if it arrives.
+            public Vec3 HomeSetOffFrom;
         }
 
         private readonly Dictionary<long, State> _players = new Dictionary<long, State>();
@@ -290,13 +290,13 @@ namespace MaiServer.Valheim.DeathRecall
                     st.Body = p.Body;
                     st.EmoteBaseline = p.EmoteId;
                     st.WasDead = p.Dead;
-                    if (p.Dead) st.HasDeath = true;
+                    if (p.Dead) Died(st);
                     if (st.Pending) GiveBack(p, st, actions);
                 }
 
                 if (p.Dead && !st.WasDead)
                 {
-                    st.HasDeath = true;
+                    Died(st);
                     st.Pending = false;
                     actions.Add(RecallAction.Log($"{p.Name} died at {p.Position}"));
                 }
@@ -316,9 +316,15 @@ namespace MaiServer.Valheim.DeathRecall
                         {
                             // Only now that they are really home is there a way back:
                             // a trip the game refused leaves them where they were.
-                            st.HasWayBack = true;
-                            st.WayBackTo = st.PendingFrom;
-                            st.HomeLanded = st.Target;
+                            // And only from away from home: a hop across their own
+                            // base, or a refused trip that "arrived" because they
+                            // were beside the bed already, is no journey to undo.
+                            if (st.HomeSetOffFrom.DistanceTo(st.Target) > rules.HomeRange)
+                            {
+                                st.HasWayBack = true;
+                                st.WayBackTo = st.HomeSetOffFrom;
+                                st.HomeLanded = st.Target;
+                            }
                             actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
                         }
                         else
@@ -360,15 +366,31 @@ namespace MaiServer.Valheim.DeathRecall
                 if (toTombstone) st.LastTombLookup = now;
                 else st.LastHomeLookup = now;
 
-                actions.AddRange(toTombstone ? ToTombstone(p, st, rules, now, world) : Home(p, st, now, world));
+                actions.AddRange(toTombstone ? ToTombstone(p, st, rules, now, world) : Home(p, st, rules, now, world));
             }
             return actions;
         }
 
         private const string TryAgain = "Could not look that up just now. Try again in a moment.";
 
-        /// <summary>Said on the way home, because the way back is the half nobody expects.</summary>
-        private const string HomeTell = "Taking you home. Use the same emote here to come back.";
+        /// <summary>
+        /// Said on the way home. From away from home it mentions the way back,
+        /// because that is the half nobody expects.
+        /// </summary>
+        private static string HomeTell(PlayerSnapshot p, Vec3 target, RecallRules rules) =>
+            p.Position.DistanceTo(target) > rules.HomeRange
+                ? "Taking you home. Use the same emote here to come back."
+                : "Taking you home.";
+
+        /// <summary>
+        /// A death: the cry is the trip that matters now, and a way back from before
+        /// it is somewhere they have since left behind.
+        /// </summary>
+        private static void Died(State st)
+        {
+            st.HasDeath = true;
+            st.HasWayBack = false;
+        }
 
         /// <summary>
         /// Brings the bed record up to date. Beds not seen before are stamped `seenAt`
@@ -405,7 +427,7 @@ namespace MaiServer.Valheim.DeathRecall
             st.SentAt = now;
             st.Target = target;
             st.TargetId = id;
-            st.PendingFrom = p.Position;
+            if (kind == TripKind.Home) st.HomeSetOffFrom = p.Position;
             return new[] { RecallAction.Teleport(p.PlayerId, target, log), RecallAction.Tell(p.PlayerId, tell) };
         }
 
@@ -453,7 +475,7 @@ namespace MaiServer.Valheim.DeathRecall
         /// one bed they own, or the world's start if they own none. Several beds and
         /// no evidence: ask them to respawn once, rather than guess.
         /// </summary>
-        private static IEnumerable<RecallAction> Home(PlayerSnapshot p, State st, TimeSpan now, IWorldLookup world)
+        private static IEnumerable<RecallAction> Home(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
             var beds = world.BedsOf(p.PlayerId);
             if (beds == null) return new[] { RecallAction.Tell(p.PlayerId, TryAgain) };
@@ -484,7 +506,7 @@ namespace MaiServer.Valheim.DeathRecall
             {
                 // They respawned at a bed that is gone. The game forgets a spawn point
                 // whose bed is gone (Game.FindBedNearby) and uses the world's start.
-                return Start(p, st, now, world);
+                return Start(p, st, rules, now, world);
             }
             else if (newestBed != null && !tied)
             {
@@ -498,7 +520,7 @@ namespace MaiServer.Valheim.DeathRecall
             }
             else if (beds.Count == 0)
             {
-                return Start(p, st, now, world);
+                return Start(p, st, rules, now, world);
             }
             else
             {
@@ -507,16 +529,16 @@ namespace MaiServer.Valheim.DeathRecall
             }
 
             return Send(p, st, now, TripKind.Home, target, "",
-                HomeTell, $"sending {p.Name} home to {where}, {target}");
+                HomeTell(p, target, rules), $"sending {p.Name} home to {where}, {target}");
         }
 
-        private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, TimeSpan now, IWorldLookup world)
+        private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
             if (world.WorldStart is not Vec3 start)
                 return new[] { RecallAction.Tell(p.PlayerId, "Could not find this world's starting point.") };
             var target = start.Up(LandAboveStart);
             return Send(p, st, now, TripKind.Home, target, "",
-                HomeTell, $"sending {p.Name} home to the world's starting point, {target}");
+                HomeTell(p, target, rules), $"sending {p.Name} home to the world's starting point, {target}");
         }
     }
 }

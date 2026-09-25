@@ -10,7 +10,7 @@
     "General:TriggerEmote": { "label": "Emote to go back to your tombstone" },
     "General:HomeEmote": { "label": "Emote to go home" },
     "General:OncePerDeath": { "label": "Once per tombstone" },
-    "General:HomeRange": { "label": "How far home reaches", "unit": "m" },
+    "General:HomeRange": { "label": "How far home reaches (m)" },
     "General:FollowPortalRules": { "label": "Follow the world's portal rules" }
   }
 }

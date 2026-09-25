@@ -86,7 +86,7 @@ namespace MaiServer.Valheim.DeathRecall
                 new ConfigDescription(
                     "How far a player's home grounds reach, in metres, so that a large fort counts as home all over. " +
                     "The home emote within this of where their last trip home landed takes them back to where that trip set off from.",
-                    new AcceptableValueRange<int>(10, 1000)));
+                    new AcceptableValueRange<int>(25, 1000)));
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
                 "On: both trips follow the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 

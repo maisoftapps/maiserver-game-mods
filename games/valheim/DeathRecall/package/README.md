@@ -23,7 +23,7 @@ the server is running.
 | Enabled | false | Turns both trips on. |
 | TriggerEmote | Cry | The emote that goes back to your newest tombstone. Off: no tombstone trips. |
 | HomeEmote | ThumbsUp | The emote that goes home, and back again from home. Off: no trips home. |
-| HomeRange | 100 | How far your home ground reaches, in metres. |
+| HomeRange | 100 | How far your home ground reaches, in metres (25 to 1000). |
 | OncePerDeath | false | On: one trip back per tombstone. Off: as many as you like while it is there. |
 | FollowPortalRules | true | Blocked when the world switches portals off (NoPortals), and during a boss fight when it blocks portals then (NoBossPortals). |
 
@@ -49,11 +49,12 @@ the server is running.
   places and nothing to go on, it asks you to respawn once. Switching back to
   a bed you already own is invisible to the server until your next death.
   Some of this is remembered only until the server restarts.
-- **The way back.** Going home remembers where you set off from. Use the
-  home emote anywhere within HomeRange of where it put you, so anywhere on a
-  large fort, and it takes you back there. That way back is used once: from
-  there, the emote takes you home again. A trip home your game refused leaves
-  no way back, because you never left.
+- **The way back.** Going home from away from home remembers where you set
+  off from. Use the home emote anywhere within HomeRange of where it put you,
+  so anywhere on a large fort, and it takes you back there. It is used once:
+  from there, the emote takes you home again. It is also spent by a death,
+  since you have left that place behind. A trip home from inside your home
+  ground, or one your game refused, leaves no way back.
 - **Thumbs up is a common emote.** Once this is on, it takes players home.
   Tell your players, or pick a different HomeEmote.
 - A trip only counts once the player arrives. The game refuses a teleport for

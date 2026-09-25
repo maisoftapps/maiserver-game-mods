@@ -2,8 +2,9 @@
 
 ## 0.3.0
 
-- The trip home is a round trip. Going home remembers where you set off from,
-  and the same emote anywhere on your home ground takes you back there.
+- The trip home is a round trip. Going home from away from home remembers
+  where you set off from, and the same emote anywhere on your home ground
+  takes you back there, once. A death spends it.
 - HomeRange (default 100 m) sets how far your home ground reaches, so a large
   fort counts as home all over.
 
