@@ -71,9 +71,11 @@ through files.
   way the game checks it: by `platformId`. On a crossplay server that is the
   player's own claim, so anyone whose game claims an admin's id is treated as
   that admin, by the game itself, with or without this mod.
-- `trust` is true while trusted joins are working (switched on, requests
-  allowed, and the game's password check patched). `trusted` says the account
-  this player came in on is trusted: their next join skips the password.
+- `trust` is true while trusted joins are working (switched on, and the
+  game's password check patched), false otherwise; a mod before 0.3.0 does
+  not write it. Trust is asked for as a request, so a host offers it only
+  while `requests` is true too. `trusted` says the account this player came in
+  on is trusted: their next join skips the password.
 - Fields are only ever added; a change of meaning is a new `v`.
 
 ## Requests: kick, ban, admin
@@ -150,7 +152,10 @@ their game connected with, in `BepInEx/maiServer/trusted.txt`, one per line:
   a Steam session ticket.
 
 The ban list and the permitted list still apply, before the password, as
-always. Trust is not the game's permitted list: that list refuses everyone
+always. A `ban` with a `peer` also takes that connection's account off the
+trusted list: on crossplay the ban is on an id the player's game claims and
+can change, so trust would otherwise let them past a new password. `untrust`
+works even with trusted joins switched off. Trust is not the game's permitted list: that list refuses everyone
 who is not on it. Edit the file by hand if you like; a change counts within a
 second. A line that is not one of the two forms counts for nothing.
 
@@ -169,7 +174,7 @@ server is running.
 | Enabled | true | Keeps the file. Off: it says `"reporting": false`. |
 | WriteEverySeconds | 60 | The file is rewritten when the list changes, and at least this often (10 to 3600). |
 | AllowRequests | true | Carries out your host's kick, ban, admin and trust requests. Off (or `Enabled` off): each is answered `off`. |
-| TrustedJoins | true | Trusted players join without the password. Off (or `Enabled` off): everyone is asked for it, and trust requests are answered `off`. |
+| TrustedJoins | true | Trusted players join without the password. Off (or `Enabled` off): everyone is asked for it, and `trust` is answered `off` (`untrust` still works). |
 
 ---
 

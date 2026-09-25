@@ -4,7 +4,8 @@
 
 - Trusted joins: a player your host trusts joins without the password, from
   the account they were trusted on (`BepInEx/maiServer/trusted.txt`). Requests
-  `trust` and `untrust`. `TrustedJoins` switches it off.
+  `trust` and `untrust`. `TrustedJoins` switches it off. A `ban` on a trusted
+  player takes their trust too.
 - The one patch this mod makes, to the game's password check. A game build it
   cannot patch turns trusted joins off and nothing else.
 - `status.json` gains `trust` (whether trusted joins are working), and each player `trusted`.

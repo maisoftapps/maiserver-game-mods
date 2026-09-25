@@ -239,9 +239,21 @@ internal static class TrustTests
             var gate = new TrustGate(t) { On = true };
             var conn = new object();
             Check.Equal(true, gate.Handshake(conn, Yorik, Now));
-            Check.Equal(true, gate.PeerInfo(conn, Yorik, Now.AddSeconds(3)));
-            // Used once: a second reply on the same connection is asked for the password.
-            Check.Equal(false, gate.PeerInfo(conn, Yorik, Now.AddSeconds(4)));
+            Check.Equal(Yorik, gate.PeerInfo(conn, Now.AddSeconds(3)));
+            // A mod that runs the reply again (delayed) must not turn it into "wrong password".
+            Check.Equal(Yorik, gate.PeerInfo(conn, Now.AddSeconds(4)));
+        }),
+
+        ("the gate goes by the connection waived, not by what its socket says later", () =>
+        {
+            // ServerSync wraps a connection's socket at the reply; the wrapper need
+            // not answer as the socket did. The reply asks no socket at all.
+            var t = new Memory();
+            t.Keys.Add("Steam_76561198073476969");
+            var gate = new TrustGate(t) { On = true };
+            var conn = new object();
+            gate.Handshake(conn, "Steam_76561198073476969", Now);
+            Check.Equal("Steam_76561198073476969", gate.PeerInfo(conn, Now));
         }),
 
         ("the gate: nobody else, and never a reply that was not waived at its own handshake", () =>
@@ -252,19 +264,15 @@ internal static class TrustTests
             var a = new object();
             var b = new object();
             Check.Equal(false, gate.Handshake(a, "playfab/OTHER", Now));
-            Check.Equal(false, gate.PeerInfo(a, "playfab/OTHER", Now));
-            // A reply with no handshake of its own, even from a trusted account.
-            Check.Equal(false, gate.PeerInfo(b, Yorik, Now));
-            // Waived as one account, replying as another (trusted too, so only the match refuses it).
-            Check.Equal(true, gate.Handshake(a, Yorik, Now));
-            t.Keys.Add("playfab/OTHER");
-            Check.Equal(false, gate.PeerInfo(a, "playfab/OTHER", Now));
-            t.Keys.Remove("playfab/OTHER");
+            Check.Equal(null, gate.PeerInfo(a, Now));
+            // A reply with no handshake of its own, on a connection that is not the waived one.
+            gate.Handshake(new object(), Yorik, Now);
+            Check.Equal(null, gate.PeerInfo(b, Now));
             Check.Equal(false, gate.Handshake(a, "", Now));
             Check.Equal(false, gate.Handshake(a, "Xbox_1", Now));
         }),
 
-        ("the gate: untrusted between the two moments, too late, or switched off is asked for the password", () =>
+        ("the gate: untrusted between the two moments, too late, early, or switched off is asked for the password", () =>
         {
             var t = new Memory();
             t.Keys.Add(Yorik);
@@ -272,17 +280,22 @@ internal static class TrustTests
             var conn = new object();
             gate.Handshake(conn, Yorik, Now);
             t.Keys.Clear();
-            Check.Equal(false, gate.PeerInfo(conn, Yorik, Now));
+            Check.Equal(null, gate.PeerInfo(conn, Now));
 
             t.Keys.Add(Yorik);
             gate.Handshake(conn, Yorik, Now);
-            Check.Equal(false, gate.PeerInfo(conn, Yorik, Now + TrustGate.WaiverLasts + TimeSpan.FromSeconds(1)));
+            Check.Equal(null, gate.PeerInfo(conn, Now + TrustGate.WaiverLasts + TimeSpan.FromSeconds(1)));
+            gate.Handshake(conn, Yorik, Now);
+            Check.Equal(null, gate.PeerInfo(conn, Now.AddSeconds(-1)));
 
             gate.Handshake(conn, Yorik, Now);
             gate.On = false;
-            Check.Equal(false, gate.PeerInfo(conn, Yorik, Now));
-            Check.Equal(false, gate.Handshake(conn, Yorik, Now));
             Check.Equal(0, gate.Waiting);
+            Check.Equal(null, gate.PeerInfo(conn, Now));
+            Check.Equal(false, gate.Handshake(conn, Yorik, Now));
+            // Switched back on: the old waiver is gone, not revived.
+            gate.On = true;
+            Check.Equal(null, gate.PeerInfo(conn, Now));
         }),
 
         ("the gate forgets waivers nobody replied to", () =>
@@ -304,7 +317,46 @@ internal static class TrustTests
             var conn = new object();
             gate.Handshake(conn, Yorik, Now);
             Check.Equal(false, gate.Handshake(conn, "playfab/OTHER", Now));
-            Check.Equal(false, gate.PeerInfo(conn, Yorik, Now));
+            Check.Equal(null, gate.PeerInfo(conn, Now));
+        }),
+
+        ("a ban on a trusted player takes their trust too, and says so", () =>
+        {
+            var g = new Game();
+            var t = new Memory();
+            t.Keys.Add(Yorik);
+            var text = string.Join("\n", new[] { "v=1", "id=t1", "action=ban", "target=Steam_1", "peer=42", "expect=" + Yorik, "expires=2026-09-25T18:05:00Z", "end" }) + "\n";
+            var o = Run(text, g, t);
+            Check.Equal("banned and kicked, no longer trusted", o.Detail);
+            Check.Equal(0, t.Keys.Count);
+            // Not someone else on that connection.
+            g.Connected[42] = new PeerIdentity("Steam_1", "playfab/OTHER", "playfab/OTHER");
+            t.Keys.Add("playfab/OTHER");
+            Check.Equal("banned", Run(text, g, t).Detail);
+            Check.That(t.Contains("playfab/OTHER"), "someone else keeps theirs");
+        }),
+
+        ("with trusted joins off, untrust still works and trust does not", () =>
+        {
+            var g = new Game();
+            var t = new Memory();
+            t.Keys.Add(Yorik);
+            Check.Equal("no longer trusted", RequestRunner.Run(RequestFormat.Parse(Req("untrust", targets: new[] { Yorik })), g, Now, t, trusting: false).Detail);
+            var o = RequestRunner.Run(RequestFormat.Parse(Req("trust", peer: "42", expect: Yorik)), g, Now, t, trusting: false);
+            Check.Equal("off", o.Code);
+            Check.Equal(0, t.Keys.Count);
+        }),
+
+        ("a hand edit that keeps the length and lands in the same second still counts", () =>
+        {
+            using var d = new Dir();
+            d.File.Add("playfab/AAAAAAAAAAAAAAAA");
+            var stamp = File.GetLastWriteTimeUtc(d.File.Location);
+            File.WriteAllText(d.File.Location, File.ReadAllText(d.File.Location).Replace("playfab/AAAAAAAAAAAAAAAA", "playfab/BBBBBBBBBBBBBBBB"));
+            File.SetLastWriteTimeUtc(d.File.Location, stamp);
+            d.File.Refresh();
+            Check.That(!d.File.Contains("playfab/AAAAAAAAAAAAAAAA"), "the old one is gone");
+            Check.That(d.File.Contains("playfab/BBBBBBBBBBBBBBBB"), "the new one counts");
         }),
     };
 }

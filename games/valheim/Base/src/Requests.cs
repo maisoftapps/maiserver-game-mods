@@ -234,8 +234,9 @@ namespace MaiServer.Valheim.Base
         public static readonly TimeSpan MaxAhead = TimeSpan.FromMinutes(10);
 
         /// <summary>Carry out one request, or say why not. May throw where the game does; the caller answers that as failed.</summary>
-        /// <param name="trust">The trusted list, or null when trusted joins are not working: trust and untrust are then answered "off".</param>
-        public static Outcome Run(Request r, IServerActions game, DateTime utcNow, ITrustList? trust = null)
+        /// <param name="trust">The trusted list, or null: trust and untrust are then answered "off".</param>
+        /// <param name="trusting">Trusted joins are working. Off, trust is answered "off"; untrust still works, so an owner can always take someone off.</param>
+        public static Outcome Run(Request r, IServerActions game, DateTime utcNow, ITrustList? trust = null, bool trusting = true)
         {
             if (utcNow > r.Expires) return Outcome.Refused("expired", "the request expired before the server saw it");
             if (r.Expires - utcNow > MaxAhead) return Outcome.Refused("invalid", "the request expires too far ahead");
@@ -257,8 +258,12 @@ namespace MaiServer.Valheim.Base
                     // same thing, now, and only if that connection is who was meant.
                     var on = r.Peer != 0 ? game.IdentityOf(r.Peer) : null;
                     var meant = on != null && (r.Expect != null ? on.Is(r.Expect) : r.Targets.Contains(on.PlatformId));
+                    // A banned player is trusted no longer. On crossplay the ban is on a
+                    // claimed id they can change; their trust is on their account, and
+                    // would otherwise let them past a new password.
+                    var untrusted = meant && trust != null && on!.TrustKey.Length > 0 && trust.Remove(on.TrustKey);
                     var kicked = meant && game.Kick(r.Peer);
-                    return Outcome.Done((added ? "banned" : "already banned") + (kicked ? " and kicked" : ""));
+                    return Outcome.Done((added ? "banned" : "already banned") + (kicked ? " and kicked" : "") + (untrusted ? ", no longer trusted" : ""));
                 }
                 case ActionKind.Unban:
                 {
@@ -283,7 +288,7 @@ namespace MaiServer.Valheim.Base
                 }
                 case ActionKind.Trust:
                 {
-                    if (trust == null) return Outcome.Refused("off", "trusted joins are not working on this server");
+                    if (trust == null || !trusting) return Outcome.Refused("off", "trusted joins are not working on this server");
                     var on = game.IdentityOf(r.Peer);
                     if (on == null) return Outcome.Refused("not_connected", "nobody is connected by that id now");
                     if (on.TrustKey.Length == 0)

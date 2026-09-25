@@ -27,7 +27,7 @@ namespace MaiServer.Valheim.Base
         private static Action<string>? _info;
         private static Action<string>? _warn;
         private static bool _warned;
-        // The hash as it was before this mod last blanked it, for Check.
+        // The hash as it was before this mod blanked it, until put back; for Check.
         private static string? _real;
 
         /// <summary>Hook the game's join. Throws, leaving nothing patched, if this build does not look as expected.</summary>
@@ -100,9 +100,11 @@ namespace MaiServer.Valheim.Base
                 var gate = _gate;
                 if (gate == null || rpc == null) return;
                 var password = (string?)_password!.GetValue(null);
-                var key = GameBridge.TrustKeyOf(rpc.GetSocket());
-                // Asked even with no password, so the waiver is used up either way.
-                if (!gate.PeerInfo(rpc, key, DateTime.UtcNow) || string.IsNullOrEmpty(password)) return;
+                if (string.IsNullOrEmpty(password)) return;
+                // By the connection waived at its handshake: never its socket again,
+                // which another mod may have wrapped by now (see TrustGate).
+                var key = gate.PeerInfo(rpc, DateTime.UtcNow);
+                if (key == null) return;
                 __state = _real = password;
                 _password.SetValue(null, "");
                 _info?.Invoke("trusted: " + key + " joins without the password");
@@ -116,14 +118,20 @@ namespace MaiServer.Valheim.Base
         private static void Restore(string? __state)
         {
             if (__state == null) return;
-            try { _password!.SetValue(null, __state); }
+            try
+            {
+                _password!.SetValue(null, __state);
+                // Only between a blank and its restore does Check have anything to
+                // put back: a player host that goes on to host a world with no
+                // password must never get this one's.
+                _real = null;
+            }
             catch (Exception e) { Failed(e); }
         }
 
         /// <summary>
         /// Called every second, outside any join: the password must never stay
-        /// blank. If a finalizer somehow did not put it back, this does. The game
-        /// sets it once, at startup.
+        /// blank. If a finalizer somehow did not put it back, this does.
         /// </summary>
         public static void Check()
         {

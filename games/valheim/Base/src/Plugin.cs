@@ -148,8 +148,10 @@ namespace MaiServer.Valheim.Base
             if (_requestsStopped || !GameBridge.ServerReady) return;
             try
             {
+                // The list always, so untrust works with trusted joins off; trust
+                // only while they work.
                 _box.Process(_enabled.Value && _allowRequests.Value ? GameBridge.Actions : null, DateTime.UtcNow, _log.Info,
-                    _gate is { On: true } ? _trust : null);
+                    _trust, _gate is { On: true });
                 _requestFailures = 0;
             }
             catch (Exception e)
@@ -191,6 +193,13 @@ namespace MaiServer.Valheim.Base
 
         private void OnDestroy()
         {
+            // Nothing left to keep the list or the password in step: nobody skips it.
+            if (_gate != null) _gate.On = false;
+            if (_trustHooked)
+            {
+                try { TrustPatch.Check(); }
+                catch (Exception e) { _log.Warn("could not check the server password: " + e.Message); }
+            }
             _live?.Dispose();
             // The server is shutting down: say so, rather than leave a list that
             // looks current until its time stamp goes stale.
@@ -236,8 +245,9 @@ namespace MaiServer.Valheim.Base
             else if (failures == 0) _peerWarned = false;
 
             _roster.TakingRequests = _allowRequests.Value && !_requestsStopped;
-            // Trust and untrust come as requests: no requests, no way to use it.
-            _roster.TrustWorking = _gate is { On: true } && _roster.TakingRequests;
+            // Whether trusted players skip the password now, requests or not: a
+            // host offers Trust only when requests are taken too.
+            _roster.TrustWorking = _gate is { On: true };
             var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow, failures);
             if (contents == null) return;
             _file.Write(contents);

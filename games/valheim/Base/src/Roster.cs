@@ -101,8 +101,9 @@ namespace MaiServer.Valheim.Base
 
         /// <summary>
         /// Whether trusted players skip the password right now: switched on, and the
-        /// game's join hooked. Written as "trust"; a host should not offer Trust
-        /// while it is false or absent.
+        /// game's join hooked. Written as "trust", true or false, so its presence also
+        /// says this mod knows the trusted list (untrust works either way). A host
+        /// should offer Trust only while it and "requests" are both true.
         /// </summary>
         public bool TrustWorking { get; set; }
 

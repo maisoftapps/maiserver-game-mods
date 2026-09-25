@@ -56,7 +56,10 @@ namespace MaiServer.Valheim.Base
 
         private readonly string _path;
         private HashSet<string> _keys = new HashSet<string>(StringComparer.Ordinal);
-        private (DateTime Written, long Length)? _seen;
+        // The text last read or written. Compared whole, not by time and length: a
+        // hand edit swapping one 16-character id for another, within the second,
+        // changes neither.
+        private string? _seen;
 
         public TrustFile(string bepInExRoot) => _path = Path.Combine(Path.Combine(bepInExRoot, "maiServer"), "trusted.txt");
 
@@ -66,22 +69,23 @@ namespace MaiServer.Valheim.Base
 
         public bool Contains(string key) => _keys.Contains(key);
 
-        /// <summary>Read the file again if it changed since last read. No file is nobody trusted.</summary>
+        /// <summary>Read the file again (it is small), and take it if it changed. No file is nobody trusted.</summary>
         /// <exception cref="IOException">It is there but cannot be read; the last list read stays.</exception>
         public void Refresh()
         {
-            var info = new FileInfo(_path);
-            if (!info.Exists)
+            if (!File.Exists(_path))
             {
                 _keys = new HashSet<string>(StringComparer.Ordinal);
                 _seen = null;
                 return;
             }
-            var stamp = (info.LastWriteTimeUtc, info.Length);
-            if (_seen == stamp) return;
-            Load(File.ReadAllLines(_path));
-            _seen = stamp;
+            var text = File.ReadAllText(_path);
+            if (text == _seen) return;
+            Load(Lines(text));
+            _seen = text;
         }
+
+        private static IEnumerable<string> Lines(string text) => text.Split('\n').Select(l => l.TrimEnd('\r'));
 
         public bool Add(string key)
         {
@@ -105,7 +109,8 @@ namespace MaiServer.Valheim.Base
 
         private List<string> Fresh()
         {
-            var lines = File.Exists(_path) ? File.ReadAllLines(_path).ToList() : new List<string>();
+            var text = File.Exists(_path) ? File.ReadAllText(_path) : "";
+            var lines = text.Length == 0 ? new List<string>() : Lines(text.EndsWith("\n", StringComparison.Ordinal) ? text.Substring(0, text.Length - 1) : text).ToList();
             Load(lines);
             return lines;
         }
@@ -120,12 +125,12 @@ namespace MaiServer.Valheim.Base
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, string.Join("\n", lines) + "\n");
+            var text = string.Join("\n", lines) + "\n";
+            File.WriteAllText(tmp, text);
             if (File.Exists(_path)) File.Replace(tmp, _path, null);
             else File.Move(tmp, _path);
             Load(lines);
-            var info = new FileInfo(_path);
-            _seen = (info.LastWriteTimeUtc, info.Length);
+            _seen = text;
         }
     }
 
@@ -137,9 +142,12 @@ namespace MaiServer.Valheim.Base
     ///    its password box. A trusted account is told no, and the connection is
     ///    remembered as waived.
     /// 2. The player's reply (RPC_PeerInfo), where the game compares the password
-    ///    hash it sent, now empty. Accepted without one only for a connection
-    ///    waived at its own handshake, by the same account, still trusted, and
-    ///    within <see cref="WaiverLasts"/>.
+    ///    hash it sent, now empty. Accepted without one only for the connection
+    ///    waived at its own handshake (the same ZRpc object), its account still
+    ///    trusted, within <see cref="WaiverLasts"/>. By the connection, not by
+    ///    reading its socket again: other mods (ServerSync, inside many Valheim
+    ///    mods) wrap a connection's socket at this moment, and the wrapper need
+    ///    not answer as the socket did. A connection's account cannot change.
     ///
     /// Everything else, the ban list and the permitted list and the Steam ticket
     /// included, the game checks as always, and before the password.
@@ -155,8 +163,18 @@ namespace MaiServer.Valheim.Base
 
         public TrustGate(ITrustList list) => _list = list;
 
-        /// <summary>Off: nobody skips the password, and nothing is remembered.</summary>
-        public bool On { get; set; }
+        /// <summary>Off: nobody skips the password, and nothing more is remembered.</summary>
+        public bool On
+        {
+            get => _on;
+            set
+            {
+                _on = value;
+                if (!value) _waived.Clear();
+            }
+        }
+
+        private bool _on;
 
         public int Waiting => _waived.Count;
 
@@ -171,13 +189,21 @@ namespace MaiServer.Valheim.Base
             return true;
         }
 
-        /// <summary>At the player's reply: accept it without the password? Each waiver is used once.</summary>
-        public bool PeerInfo(object connection, string key, DateTime utcNow)
+        /// <summary>
+        /// At the player's reply: accept it without the password? The account the
+        /// connection was waived as, or null. Kept for the waiver's life, not used
+        /// up: a mod that delays the reply and runs it again must not turn a
+        /// trusted player's empty password into "wrong password" (they would never
+        /// be shown the box).
+        /// </summary>
+        public string? PeerInfo(object connection, DateTime utcNow)
         {
-            if (!_waived.TryGetValue(connection, out var w)) return false;
-            _waived.Remove(connection);
-            return On && w.Key == key && utcNow - w.At <= WaiverLasts && utcNow >= w.At && _list.Contains(key);
+            if (!_waived.TryGetValue(connection, out var w)) return null;
+            return On && utcNow - w.At <= WaiverLasts && utcNow >= w.At && _list.Contains(w.Key) ? w.Key : null;
         }
+
+        /// <summary>Forget every waiver: trusted joins were switched off.</summary>
+        public void Clear() => _waived.Clear();
 
         private void Prune(DateTime utcNow)
         {
