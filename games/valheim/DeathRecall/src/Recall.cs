@@ -111,6 +111,12 @@ namespace MaiServer.Valheim.DeathRecall
         /// <summary>One trip per tombstone. Off by default: any number while it is there.</summary>
         public bool OncePerDeath { get; set; }
         /// <summary>
+        /// How far a player's home grounds reach. Anywhere within this of where the
+        /// trip home put them counts as home, so a large fort is all home, and the
+        /// home emote there brings them back to where they set off from.
+        /// </summary>
+        public float HomeRange { get; set; } = 100f;
+        /// <summary>
         /// Set when the world's portal rules forbid a trip right now, to the reason
         /// told to the player. Null when nothing forbids it.
         /// </summary>
@@ -194,6 +200,8 @@ namespace MaiServer.Valheim.DeathRecall
         {
             Tombstone,
             Home,
+            /// <summary>The way back: home again, to wherever the trip home set off from.</summary>
+            Back,
         }
 
         private sealed class State
@@ -220,12 +228,20 @@ namespace MaiServer.Valheim.DeathRecall
             // Throttle for the world lookup, per trip kind.
             public TimeSpan? LastTombLookup;
             public TimeSpan? LastHomeLookup;
+            // Where the last trip home set off from, once the player got there, and
+            // where that trip put them. The home emote within HomeRange of the
+            // latter is the way back to the former.
+            public bool HasWayBack;
+            public Vec3 WayBackTo;
+            public Vec3 HomeLanded;
             // A trip on its way.
             public bool Pending;
             public TripKind PendingKind;
             public TimeSpan SentAt;
             public Vec3 Target;
             public string TargetId = "";
+            // Where that trip set off from, to become the way back if it arrives.
+            public Vec3 PendingFrom;
         }
 
         private readonly Dictionary<long, State> _players = new Dictionary<long, State>();
@@ -296,9 +312,19 @@ namespace MaiServer.Valheim.DeathRecall
                             st.Used.Add(st.TargetId);
                             actions.Add(RecallAction.Arrived($"{p.Name} is back at their tombstone, {st.Target}"));
                         }
+                        else if (st.PendingKind == TripKind.Home)
+                        {
+                            // Only now that they are really home is there a way back:
+                            // a trip the game refused leaves them where they were.
+                            st.HasWayBack = true;
+                            st.WayBackTo = st.PendingFrom;
+                            st.HomeLanded = st.Target;
+                            actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
+                        }
                         else
                         {
-                            actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
+                            st.HasWayBack = false;
+                            actions.Add(RecallAction.Arrived($"{p.Name} is back where they were, {st.Target}"));
                         }
                     }
                     else if (now - st.SentAt > ArriveTimeout)
@@ -321,6 +347,14 @@ namespace MaiServer.Valheim.DeathRecall
                     actions.Add(RecallAction.Tell(p.PlayerId, rules.BlockedBecause));
                     continue;
                 }
+                // The way back is a place already known: no world lookup, no cooldown.
+                if (toHome && st.HasWayBack && p.Position.DistanceTo(st.HomeLanded) <= rules.HomeRange)
+                {
+                    actions.AddRange(Send(p, st, now, TripKind.Back, st.WayBackTo.Up(LandAbove), "",
+                        "Taking you back to where you were.", $"sending {p.Name} back to where they were, {st.WayBackTo}"));
+                    continue;
+                }
+
                 var last = toTombstone ? st.LastTombLookup : st.LastHomeLookup;
                 if (last.HasValue && now - last.Value < LookupCooldown) continue;
                 if (toTombstone) st.LastTombLookup = now;
@@ -332,6 +366,9 @@ namespace MaiServer.Valheim.DeathRecall
         }
 
         private const string TryAgain = "Could not look that up just now. Try again in a moment.";
+
+        /// <summary>Said on the way home, because the way back is the half nobody expects.</summary>
+        private const string HomeTell = "Taking you home. Use the same emote here to come back.";
 
         /// <summary>
         /// Brings the bed record up to date. Beds not seen before are stamped `seenAt`
@@ -368,6 +405,7 @@ namespace MaiServer.Valheim.DeathRecall
             st.SentAt = now;
             st.Target = target;
             st.TargetId = id;
+            st.PendingFrom = p.Position;
             return new[] { RecallAction.Teleport(p.PlayerId, target, log), RecallAction.Tell(p.PlayerId, tell) };
         }
 
@@ -469,7 +507,7 @@ namespace MaiServer.Valheim.DeathRecall
             }
 
             return Send(p, st, now, TripKind.Home, target, "",
-                "Taking you home.", $"sending {p.Name} home to {where}, {target}");
+                HomeTell, $"sending {p.Name} home to {where}, {target}");
         }
 
         private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, TimeSpan now, IWorldLookup world)
@@ -478,7 +516,7 @@ namespace MaiServer.Valheim.DeathRecall
                 return new[] { RecallAction.Tell(p.PlayerId, "Could not find this world's starting point.") };
             var target = start.Up(LandAboveStart);
             return Send(p, st, now, TripKind.Home, target, "",
-                "Taking you home.", $"sending {p.Name} home to the world's starting point, {target}");
+                HomeTell, $"sending {p.Name} home to the world's starting point, {target}");
         }
     }
 }

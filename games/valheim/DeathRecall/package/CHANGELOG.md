@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- The trip home is a round trip. Going home remembers where you set off from,
+  and the same emote anywhere on your home ground takes you back there.
+- HomeRange (default 100 m) sets how far your home ground reaches, so a large
+  fort counts as home all over.
+
 ## 0.2.1
 
 - Home picks the right bed: beds are noted when a player joins and when they

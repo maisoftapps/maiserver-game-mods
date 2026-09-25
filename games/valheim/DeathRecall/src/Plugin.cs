@@ -30,7 +30,7 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.2.1";
+        public const string Version = "0.3.0";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -57,6 +57,7 @@ namespace MaiServer.Valheim.DeathRecall
         private bool _firstScanLogged;
         private ConfigEntry<bool> _oncePerDeath = null!;
         private ConfigEntry<bool> _portalRules = null!;
+        private ConfigEntry<int> _homeRange = null!;
 
         private void Awake()
         {
@@ -77,9 +78,15 @@ namespace MaiServer.Valheim.DeathRecall
             _trigger = Config.Bind("General", "TriggerEmote", TriggerEmote.Cry,
                 "The emote that sends a player back to their newest tombstone. Off: no trips to tombstones.");
             _homeTrigger = Config.Bind("General", "HomeEmote", TriggerEmote.ThumbsUp,
-                "The emote that sends a player home to their spawn point: their bed, or the world's start if they have none. Any time. Off: no trips home.");
+                "The emote that sends a player home to their spawn point: their bed, or the world's start if they have none. Any time. " +
+                "Used again on home ground, it takes them back to where they set off from. Off: no trips home.");
             _oncePerDeath = Config.Bind("General", "OncePerDeath", false,
                 "On: one trip back per tombstone. Off: as many trips as they like while it is there.");
+            _homeRange = Config.Bind("General", "HomeRange", 100,
+                new ConfigDescription(
+                    "How far a player's home grounds reach, in metres, so that a large fort counts as home all over. " +
+                    "The home emote within this of where their last trip home landed takes them back to where that trip set off from.",
+                    new AcceptableValueRange<int>(10, 1000)));
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
                 "On: both trips follow the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 
@@ -110,7 +117,8 @@ namespace MaiServer.Valheim.DeathRecall
             $"home {(_homeTrigger.Value == TriggerEmote.Off ? "off" : Emote(_homeTrigger))}" +
             (_trigger.Value != TriggerEmote.Off && _trigger.Value == _homeTrigger.Value ? " (same emote: tombstone wins)" : "") + ", " +
             $"{(_oncePerDeath.Value ? "one trip per tombstone" : "any number of trips")}, " +
-            $"portal rules {(_portalRules.Value ? "followed" : "ignored")}";
+            $"portal rules {(_portalRules.Value ? "followed" : "ignored")}, " +
+            $"home grounds {_homeRange.Value} m";
 
         private void Update()
         {
@@ -167,6 +175,7 @@ namespace MaiServer.Valheim.DeathRecall
                 Trigger = Emote(_trigger),
                 HomeTrigger = Emote(_homeTrigger),
                 OncePerDeath = _oncePerDeath.Value,
+                HomeRange = _homeRange.Value,
                 BlockedBecause = _portalRules.Value ? GameBridge.PortalRuleBlocks() : null,
             };
 

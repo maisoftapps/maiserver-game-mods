@@ -8,6 +8,8 @@ using MaiServer.Valheim.DeathRecall;
 const long Ann = 42;
 var home = new Vec3(0, 30, 0);
 var bag = new Vec3(100, 31, -250);
+// Where the Thumbs and Cry helpers below emote from: a long way from home.
+var far = new Vec3(900, 30, 900);
 var world = new FakeWorld();
 
 static PlayerSnapshot Snap(string body = "b1", bool dead = false, int emoteId = 0, string emote = "", Vec3 pos = default) =>
@@ -42,6 +44,16 @@ List<RecallAction> Emote(Recall r, int emoteId, string emote, double minutes, Re
     Tick(r, Snap(body: body, emoteId: emoteId, emote: emote, pos: new Vec3(900, 30, 900)), minutes, rules);
 List<RecallAction> Cry(Recall r, int emoteId, double minutes, RecallRules? rules = null) => Emote(r, emoteId, "cry", minutes, rules);
 List<RecallAction> Thumbs(Recall r, int emoteId, double minutes, RecallRules? rules = null, string body = "b2") => Emote(r, emoteId, "thumbsup", minutes, rules, body);
+List<RecallAction> ThumbsAt(Recall r, int emoteId, Vec3 at, double minutes, RecallRules? rules = null) =>
+    Tick(r, Snap(body: "b2", emoteId: emoteId, emote: "thumbsup", pos: at), minutes, rules);
+// Home, and arrived: the way back is only remembered once they are really there.
+Recall WentHome(int emoteId = 1, double minutes = 2)
+{
+    var r = Died();
+    Thumbs(r, emoteId, minutes);
+    Arrive(r, emoteId, home.Up(Recall.LandAbove), minutes + 0.02);
+    return r;
+}
 
 // Ann's character turns up beside a spot: the trip happened.
 List<RecallAction> Arrive(Recall r, int emoteId, Vec3 at, double minutes, string body = "b2") =>
@@ -306,6 +318,91 @@ return Check.Run(
         var arrived = Arrive(r, 1, home.Up(Recall.LandAbove), 2.02);
         Check.That(arrived.Single(a => a.Kind == RecallActionKind.Arrived).Text.StartsWith("Ann is home"));
         Check.That(Cry(r, 2, 3, once).Any(a => a.Kind == RecallActionKind.Teleport));
+    }),
+
+    // ---- the way back ----------------------------------------------------------
+
+    ("the trip home says the same emote brings them back", () =>
+    {
+        var tell = Thumbs(Died(), 1, 2).Single(a => a.Kind == RecallActionKind.Tell);
+        Check.That(tell.Text.Contains("come back"), tell.Text);
+    }),
+
+    ("thumbs up at home after a trip home goes back to where they set off from", () =>
+    {
+        var r = WentHome();
+        var tp = TeleportIn(ThumbsAt(r, 2, home.Up(Recall.LandAbove), 3));
+        Check.Equal(900f, tp.To.X);
+        Check.Equal(900f, tp.To.Z);
+        Check.Equal(30f + Recall.LandAbove, tp.To.Y);
+        Check.That(tp.Text.Contains("back to where they were"), tp.Text);
+    }),
+
+    ("anywhere on home ground counts, not just the spot they landed on", () =>
+    {
+        var r = WentHome();
+        var onTheWall = new Vec3(home.X + 70, home.Y, home.Z + 60);   // 92 m out: a large fort
+        Check.Equal(900f, TeleportIn(ThumbsAt(r, 2, onTheWall, 3)).To.X);
+    }),
+
+    ("past the home grounds it is a trip home again, and the way back moves with them", () =>
+    {
+        var r = WentHome();
+        var away = new Vec3(500, 30, 500);
+        Check.Equal(0f, TeleportIn(ThumbsAt(r, 2, away, 3)).To.X);     // home, not back
+        Arrive(r, 2, home.Up(Recall.LandAbove), 3.02);
+        Check.Equal(500f, TeleportIn(ThumbsAt(r, 3, home, 4)).To.X);   // back to the newer spot
+    }),
+
+    ("how far home reaches is a setting", () =>
+    {
+        var justOutside = new Vec3(home.X + 150, home.Y, home.Z);
+        Check.Equal(0f, TeleportIn(ThumbsAt(WentHome(), 2, justOutside, 3)).To.X);
+        var wider = On(x => x.HomeRange = 200);
+        Check.Equal(900f, TeleportIn(ThumbsAt(WentHome(), 2, justOutside, 3, wider)).To.X);
+    }),
+
+    ("the way back is used once: at the far spot the emote takes them home again", () =>
+    {
+        var r = WentHome();
+        ThumbsAt(r, 2, home, 3);
+        Arrive(r, 2, far.Up(Recall.LandAbove), 3.02);
+        Check.Equal(0f, TeleportIn(ThumbsAt(r, 3, far, 4)).To.X);
+    }),
+
+    ("arriving back where they were is logged as that", () =>
+    {
+        var r = WentHome();
+        ThumbsAt(r, 2, home, 3);
+        var arrived = Arrive(r, 2, far.Up(Recall.LandAbove), 3.02).Single(a => a.Kind == RecallActionKind.Arrived);
+        Check.That(arrived.Text.StartsWith("Ann is back where they were"), arrived.Text);
+    }),
+
+    ("a trip home the game refused leaves no way back", () =>
+    {
+        var r = Died();
+        Thumbs(r, 1, 2);                                          // sent, never arrives
+        Tick(r, Snap(body: "b2", emoteId: 1, pos: far), 2.5);     // the timeout gives it back
+        var acts = ThumbsAt(r, 2, home, 3);
+        Check.That(acts.Any(a => a.Kind == RecallActionKind.Teleport), "still at home, so it is a trip home");
+        Check.Equal(0f, TeleportIn(acts).To.X);
+    }),
+
+    ("the way back costs no world lookup", () =>
+    {
+        var r = WentHome();
+        var before = world.Scans;
+        Check.That(ThumbsAt(r, 2, home, 3).Any(a => a.Kind == RecallActionKind.Teleport));
+        Check.Equal(before, world.Scans);
+    }),
+
+    ("the way back still follows the portal rules", () =>
+    {
+        var r = WentHome();
+        var blocked = On(x => x.BlockedBecause = "No portals in this world.");
+        var acts = ThumbsAt(r, 2, home, 3, blocked);
+        Check.That(!acts.Any(a => a.Kind == RecallActionKind.Teleport));
+        Check.Equal("No portals in this world.", acts.Single().Text);
     }),
 
     ("each trip can be switched off on its own", () =>
