@@ -316,15 +316,14 @@ namespace MaiServer.Valheim.DeathRecall
                         {
                             // Only now that they are really home is there a way back:
                             // a trip the game refused leaves them where they were.
-                            // And only from away from home: a hop across their own
-                            // base, or a refused trip that "arrived" because they
-                            // were beside the bed already, is no journey to undo.
-                            if (st.HomeSetOffFrom.DistanceTo(st.Target) > rules.HomeRange)
-                            {
-                                st.HasWayBack = true;
-                                st.WayBackTo = st.HomeSetOffFrom;
-                                st.HomeLanded = st.Target;
-                            }
+                            // From anywhere a trip home can start, a hop across their
+                            // own base included (Darryl, 2026-09-25: a tombstone 67 m
+                            // out, inside the fort, still wants the toggle). No trip
+                            // starts within ArrivedWithin of home (GoHome says "already
+                            // home"), so every arrival here is a journey to undo.
+                            st.HasWayBack = true;
+                            st.WayBackTo = st.HomeSetOffFrom;
+                            st.HomeLanded = st.Target;
                             actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
                         }
                         else
@@ -374,11 +373,11 @@ namespace MaiServer.Valheim.DeathRecall
         private const string TryAgain = "Could not look that up just now. Try again in a moment.";
 
         /// <summary>
-        /// Said on the way home. From away from home it mentions the way back,
-        /// because that is the half nobody expects.
+        /// Said on the way home. It mentions the way back whenever there will be
+        /// one, because that is the half nobody expects.
         /// </summary>
         private static string HomeTell(PlayerSnapshot p, Vec3 target, RecallRules rules) =>
-            p.Position.DistanceTo(target) > rules.HomeRange
+            p.Position.DistanceTo(target) > ArrivedWithin
                 ? "Taking you home. Use the same emote here to come back."
                 : "Taking you home.";
 
@@ -528,17 +527,24 @@ namespace MaiServer.Valheim.DeathRecall
                     "You have claimed beds in more than one place. Respawn once, and this will know which one is yours.") };
             }
 
-            return Send(p, st, now, TripKind.Home, target, "",
-                HomeTell(p, target, rules), $"sending {p.Name} home to {where}, {target}");
+            return GoHome(p, st, now, target, rules, $"sending {p.Name} home to {where}, {target}");
         }
+
+        /// <summary>
+        /// The trip home, unless they are standing at it: "Taking you home" to
+        /// someone already there reads as the mod not listening.
+        /// </summary>
+        private static IEnumerable<RecallAction> GoHome(PlayerSnapshot p, State st, TimeSpan now, Vec3 target, RecallRules rules, string log) =>
+            p.Position.DistanceTo(target) <= ArrivedWithin
+                ? new[] { RecallAction.Tell(p.PlayerId, "You're already home.") }
+                : Send(p, st, now, TripKind.Home, target, "", HomeTell(p, target, rules), log);
 
         private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
             if (world.WorldStart is not Vec3 start)
                 return new[] { RecallAction.Tell(p.PlayerId, "Could not find this world's starting point.") };
             var target = start.Up(LandAboveStart);
-            return Send(p, st, now, TripKind.Home, target, "",
-                HomeTell(p, target, rules), $"sending {p.Name} home to the world's starting point, {target}");
+            return GoHome(p, st, now, target, rules, $"sending {p.Name} home to the world's starting point, {target}");
         }
     }
 }

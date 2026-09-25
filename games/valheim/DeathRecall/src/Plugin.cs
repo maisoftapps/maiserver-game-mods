@@ -30,12 +30,12 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.3.0";
+        public const string Version = "0.3.1";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
         private const string IssuesUrl = "https://maiserver.com";
-        private static readonly string[] TestedBuilds = { "l-1.0.15" };
+        private static readonly string[] TestedBuilds = { "l-1.0.15", "l-1.0.16" };
 
         // A cry made while moving is cut short within a fraction of a second, and
         // clients send their character to the server every 50 ms

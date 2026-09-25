@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- The way back works from anywhere, not only from outside your home ground:
+  a trip home from across your own base is remembered too, so the home emote
+  toggles between home and where you were.
+- At your spawn point with nowhere to go back to, the home emote says
+  "You're already home." instead of taking you where you stand.
+- Tested on Valheim l-1.0.16.
+
 ## 0.3.0
 
 - The trip home is a round trip. Going home from away from home remembers

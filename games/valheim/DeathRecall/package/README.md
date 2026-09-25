@@ -49,12 +49,14 @@ the server is running.
   places and nothing to go on, it asks you to respawn once. Switching back to
   a bed you already own is invisible to the server until your next death.
   Some of this is remembered only until the server restarts.
-- **The way back.** Going home from away from home remembers where you set
-  off from. Use the home emote anywhere within HomeRange of where it put you,
-  so anywhere on a large fort, and it takes you back there. It is used once:
-  from there, the emote takes you home again. It is also spent by a death,
-  since you have left that place behind. A trip home from inside your home
-  ground, or one your game refused, leaves no way back.
+- **The way back.** Going home remembers where you set off from, even from
+  the other end of your own base. Use the home emote anywhere within
+  HomeRange of where it put you, so anywhere on a large fort, and it takes
+  you back there. It is used once: from there, the emote takes you home
+  again, so it toggles. It is also spent by a death, since you have left that
+  place behind. A trip your game refused leaves no way back, and standing at
+  your spawn point with nowhere to go back to, the emote says you are
+  already home.
 - **Thumbs up is a common emote.** Once this is on, it takes players home.
   Tell your players, or pick a different HomeEmote.
 - A trip only counts once the player arrives. The game refuses a teleport for

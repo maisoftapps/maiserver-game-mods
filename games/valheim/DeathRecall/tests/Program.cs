@@ -61,6 +61,13 @@ List<RecallAction> Arrive(Recall r, int emoteId, Vec3 at, double minutes, string
 
 static RecallAction TeleportIn(List<RecallAction> acts) => acts.Single(a => a.Kind == RecallActionKind.Teleport);
 
+// At the spawn point with no way back: told so, and sent nowhere.
+static void NotBack(List<RecallAction> acts)
+{
+    Check.That(!acts.Any(a => a.Kind == RecallActionKind.Teleport), "no trip: " + string.Join(" | ", acts.Select(a => a.Text)));
+    Check.Equal("You're already home.", acts.Single(a => a.Kind == RecallActionKind.Tell).Text);
+}
+
 return Check.Run(
     // ---- back to the tombstone -------------------------------------------------
 
@@ -368,9 +375,7 @@ return Check.Run(
         ThumbsAt(r, 2, home, 3);
         Arrive(r, 2, far.Up(Recall.LandAbove), 3.02);
         Tick(r, Snap(body: "b2", emoteId: 2, pos: home), 3.5);  // walks home the long way
-        var tp = TeleportIn(ThumbsAt(r, 3, home, 4));
-        Check.Equal(0f, tp.To.X);
-        Check.That(tp.Text.Contains("home to"), tp.Text);
+        NotBack(ThumbsAt(r, 3, home, 4));
     }),
 
     ("home ground reaches exactly HomeRange, and no further", () =>
@@ -382,14 +387,33 @@ return Check.Run(
         Check.Equal(0f, TeleportIn(ThumbsAt(WentHome(), 2, past, 3)).To.X);
     }),
 
-    ("a trip home from inside home ground leaves no way back, and does not promise one", () =>
+    ("a trip home from inside home ground still leaves a way back, and promises it", () =>
+    {
+        // Darryl's case, 2026-09-25: a tombstone 67 m from the bed, inside the fort.
+        var r = Died();
+        var acrossTheBase = new Vec3(31, 30, -59);
+        var acts = ThumbsAt(r, 1, acrossTheBase, 2);
+        Check.That(acts.Single(a => a.Kind == RecallActionKind.Tell).Text.Contains("come back"), "promised");
+        Arrive(r, 1, home.Up(Recall.LandAbove), 2.02);
+        var tp = TeleportIn(ThumbsAt(r, 2, home, 3));
+        Check.Equal(31f, tp.To.X);
+        Check.Equal(-59f, tp.To.Z);
+        // Back there, still inside home ground: the next thumbs up goes home again.
+        Arrive(r, 2, acrossTheBase.Up(Recall.LandAbove), 3.02);
+        Check.That(TeleportIn(ThumbsAt(r, 3, acrossTheBase, 4)).Text.Contains("home to"), "the toggle");
+    }),
+
+    ("a few steps from the bed is a journey too; standing at it is not a trip at all", () =>
     {
         var r = Died();
-        var acrossTheBase = new Vec3(30, 30, 0);
-        var acts = ThumbsAt(r, 1, acrossTheBase, 2);
-        Check.Equal("Taking you home.", acts.Single(a => a.Kind == RecallActionKind.Tell).Text);
+        var steps = new Vec3(12, 30, 0);
+        Check.That(ThumbsAt(r, 1, steps, 2).Single(a => a.Kind == RecallActionKind.Tell).Text.Contains("come back"), "promised");
         Arrive(r, 1, home.Up(Recall.LandAbove), 2.02);
-        Check.That(TeleportIn(ThumbsAt(r, 2, home, 3)).Text.Contains("home to"), "a trip home, not back 30 m");
+        Check.Equal(12f, TeleportIn(ThumbsAt(r, 2, home, 3)).To.X);
+        var at = Died();
+        var acts = ThumbsAt(at, 1, new Vec3(Recall.ArrivedWithin - 1, 30, 0), 2);
+        Check.Equal("You're already home.", acts.Single(a => a.Kind == RecallActionKind.Tell).Text);
+        Check.That(!acts.Any(a => a.Kind == RecallActionKind.Teleport), "no trip");
     }),
 
     ("a trip home refused beside the bed is no journey: no way back", () =>
@@ -398,7 +422,7 @@ return Check.Run(
         var besideTheBed = new Vec3(4, 30, 4);
         ThumbsAt(r, 1, besideTheBed, 2);
         Tick(r, Snap(body: "b2", emoteId: 1, pos: besideTheBed), 2.02);   // never moved, yet "arrived"
-        Check.That(TeleportIn(ThumbsAt(r, 2, besideTheBed, 3)).Text.Contains("home to"));
+        NotBack(ThumbsAt(r, 2, besideTheBed, 3));
     }),
 
     ("a death spends the way back", () =>
@@ -406,7 +430,7 @@ return Check.Run(
         var r = WentHome();
         Tick(r, Snap(body: "b2", emoteId: 1, dead: true, pos: home), 3);
         Tick(r, Snap(body: "b3", pos: home), 3.1);
-        Check.That(TeleportIn(ThumbsAt(r, 1, home, 4, body: "b3")).Text.Contains("home to"));
+        NotBack(ThumbsAt(r, 1, home, 4, body: "b3"));
     }),
 
     ("dying where the way back landed spends it too", () =>
@@ -415,7 +439,7 @@ return Check.Run(
         ThumbsAt(r, 2, home, 3);                                            // on the way back
         Tick(r, Snap(body: "b2", emoteId: 2, dead: true, pos: far), 3.02);  // killed on arrival
         Tick(r, Snap(body: "b3", pos: home), 3.1);
-        Check.That(TeleportIn(ThumbsAt(r, 1, home, 4, body: "b3")).Text.Contains("home to"), "not flung back to where they died");
+        NotBack(ThumbsAt(r, 1, home, 4, body: "b3"));  // not flung back to where they died
     }),
 
     ("a tombstone trip never makes a way back", () =>
@@ -447,9 +471,7 @@ return Check.Run(
         var r = Died();
         Thumbs(r, 1, 2);                                          // sent, never arrives
         Tick(r, Snap(body: "b2", emoteId: 1, pos: far), 2.5);     // the timeout gives it back
-        var acts = ThumbsAt(r, 2, home, 3);
-        Check.That(acts.Any(a => a.Kind == RecallActionKind.Teleport), "still at home, so it is a trip home");
-        Check.Equal(0f, TeleportIn(acts).To.X);
+        NotBack(ThumbsAt(r, 2, home, 3));
     }),
 
     ("the way back costs no world lookup", () =>
