@@ -1,18 +1,16 @@
 # DeathRecall
 
-Died somewhere far away? Stand still and use an emote (cry, by default), and
-you are taken straight back to your tombstone, the bag of things you dropped.
+Two trips by emote, for players on your server:
+
+- **Cry: back to your tombstone**, the bag of things you dropped when you
+  died.
+- **Thumbs up: home** to your spawn point, your bed, any time.
 
 - **Server only.** Players install nothing. Vanilla PC players and crossplay
   console players can use it.
 - **Off until you switch it on.** Installing it changes nothing.
-- **Your tombstone, and only that.** It is where your things are, it lives in
-  the world, so it works after a server restart and for deaths from before the
-  mod was installed. Several tombstones? You go to the newest; empty it and
-  cry again for the next.
 - **Follows your world's portal rules**: no trips at all if portals are
   switched off, and none during a boss fight if your world blocks portals then.
-  An owner can also limit it to one trip per tombstone.
 
 ## Settings
 
@@ -21,34 +19,44 @@ the server is running.
 
 | Setting | Default | What it does |
 |---|---|---|
-| Enabled | false | Turns it on. |
-| TriggerEmote | Cry | The emote that sends a player back. Any of Valheim's emotes. |
-| OncePerDeath | false | On: one trip back per tombstone. Off: as many as they like while it is there. |
+| Enabled | false | Turns both trips on. |
+| TriggerEmote | Cry | The emote that goes back to your newest tombstone. Off: no tombstone trips. |
+| HomeEmote | ThumbsUp | The emote that goes home. Off: no trips home. |
+| OncePerDeath | false | On: one trip back per tombstone. Off: as many as you like while it is there. |
 | FollowPortalRules | true | Blocked when the world switches portals off (NoPortals), and during a boss fight when it blocks portals then (NoBossPortals). |
 
 ## Worth knowing
 
-- **Stand still to cry.** A cry started while moving is stopped by the game
-  a split second later, before the server sees it.
+- **Stand still to emote.** An emote started while moving is stopped by the
+  game a split second later, before the server sees it.
 - **Ore and metal are not checked.** Portals refuse them, but the server never
-  sees what a player carries, so this cannot. A player can spend their trip
-  back carrying metal out to their tombstone, or die at a mine and carry ore
-  home. If that matters on your server, leave this off.
-- **No tombstone, no trip.** The game removes a tombstone once it is emptied,
-  and a player who died carrying nothing, or on a world that keeps inventory
-  on death, has none. Crying then does nothing, so the emote still works for
-  fun.
+  sees what a player carries, so this cannot. Going home any time means ore
+  can go home without a boat or a cart, and a tombstone trip can carry metal
+  out. If that matters on your server, switch HomeEmote off, or leave the mod
+  off.
+- **Tombstones.** You go to your newest; empty it and cry again for the next.
+  The game removes a tombstone once it is emptied, and a player who died
+  carrying nothing, or on a world that keeps inventory on death, has none.
+  Crying with no tombstone does nothing, unless you died since the server
+  started, when it tells you why.
+- **Home** is your spawn point, which only your own game knows, so the server
+  goes by what it can see: where the game last put you after a death, or the
+  bed you claimed most recently, or your only bed, or the world's start if you
+  have none. With beds in several places and nothing to go on, it asks you to
+  respawn once. Some of this is remembered only until the server restarts.
 - A trip only counts once the player arrives. The game refuses a teleport for
-  two seconds after spawning or using a portal; if that happens, the trip is
-  still theirs and they are told to try again.
+  two seconds after spawning or using a portal; if that happens, they are told
+  to try again.
 
 The server log says what happened:
 
 ```
-[maiServer.DeathRecall] ready 0.1.3 on Valheim l-1.0.15
+[maiServer.DeathRecall] ready 0.2.0 on Valheim l-1.0.15
 [maiServer.DeathRecall] Ann died at 1204, -388
-[maiServer.DeathRecall] sending Ann back to 1204, -388
-[maiServer.DeathRecall] applied: Ann is back at 1204, -388
+[maiServer.DeathRecall] sending Ann back to their tombstone, 1204, -388
+[maiServer.DeathRecall] applied: Ann is back at their tombstone, 1204, -388
+[maiServer.DeathRecall] sending Ann home to their bed, 31, -12
+[maiServer.DeathRecall] applied: Ann is home, 31, -12
 ```
 
 ---

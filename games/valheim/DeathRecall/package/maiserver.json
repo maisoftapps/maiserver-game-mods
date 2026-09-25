@@ -6,9 +6,10 @@
   "liveReload": true,
   "testedBuilds": ["l-1.0.15"],
   "settings": {
-    "General:Enabled": { "label": "Return to death point" },
-    "General:TriggerEmote": { "label": "Emote that sends you back" },
-    "General:OncePerDeath": { "label": "Once per death" },
+    "General:Enabled": { "label": "Emote to travel" },
+    "General:TriggerEmote": { "label": "Emote to go back to your tombstone" },
+    "General:HomeEmote": { "label": "Emote to go home" },
+    "General:OncePerDeath": { "label": "Once per tombstone" },
     "General:FollowPortalRules": { "label": "Follow the world's portal rules" }
   }
 }

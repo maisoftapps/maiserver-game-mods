@@ -60,32 +60,58 @@ namespace MaiServer.Valheim.DeathRecall
         public Vec3 Position { get; }
     }
 
-    /// <summary>
-    /// A place a player died, with the world time it happened (ZNet.GetTime ticks,
-    /// the clock a tombstone stamps into s_timeOfDeath).
-    /// </summary>
+    /// <summary>A tombstone: which one, where, and when its owner died (world time ticks).</summary>
     internal sealed class DeathSpot
     {
-        public DeathSpot(Vec3 position, long worldTicks)
+        public DeathSpot(string id, Vec3 position, long worldTicks)
         {
+            Id = id;
             Position = position;
             WorldTicks = worldTicks;
         }
 
+        public string Id { get; }
         public Vec3 Position { get; }
         public long WorldTicks { get; }
+    }
+
+    /// <summary>A bed a player has claimed.</summary>
+    internal sealed class BedSpot
+    {
+        public BedSpot(string id, Vec3 position)
+        {
+            Id = id;
+            Position = position;
+        }
+
+        public string Id { get; }
+        public Vec3 Position { get; }
+    }
+
+    /// <summary>
+    /// What the world holds, looked up only when a player asks for a trip: finding
+    /// tombstones and beds means looking through every object in the world.
+    /// </summary>
+    internal interface IWorldLookup
+    {
+        IReadOnlyList<DeathSpot> TombstonesOf(long playerId);
+        IReadOnlyList<BedSpot> BedsOf(long playerId);
+        /// <summary>Where new players start: the sacrificial stones. Null if the world has none.</summary>
+        Vec3? WorldStart { get; }
     }
 
     internal sealed class RecallRules
     {
         public bool Enabled { get; set; }
-        /// <summary>Lower-cased emote name, as the game sends it.</summary>
+        /// <summary>Emote to go back to the newest tombstone, lower-cased as the game sends it. Empty: off.</summary>
         public string Trigger { get; set; } = "cry";
+        /// <summary>Emote to go home, to the player's spawn point. Empty: off.</summary>
+        public string HomeTrigger { get; set; } = "thumbsup";
+        /// <summary>One trip per tombstone. Off by default: any number while it is there.</summary>
         public bool OncePerDeath { get; set; }
         /// <summary>
         /// Set when the world's portal rules forbid a trip right now, to the reason
-        /// told to the player ("Portals are switched off on this world."). Null when
-        /// nothing forbids it.
+        /// told to the player. Null when nothing forbids it.
         /// </summary>
         public string? BlockedBecause { get; set; }
     }
@@ -124,20 +150,19 @@ namespace MaiServer.Valheim.DeathRecall
     }
 
     /// <summary>
-    /// Watches every player's character and decides when to send one back to where
-    /// they died. Pure: the Plugin reads snapshots from the game and carries out
-    /// the actions, so every rule here is tested without the game.
-    ///
-    /// The place to go back to is the player's newest tombstone, and nothing else;
-    /// see Decide. Deaths are also watched as they happen, whether or not the
-    /// feature is enabled (it changes nothing by itself), to explain a missing
-    /// tombstone. That is kept per player id,
-    /// so it survives a reconnect, but not a server restart.
+    /// Watches every player's character and decides when to send one somewhere:
+    /// back to their newest tombstone (the cry, by default), or home to their
+    /// spawn point (thumbs up, by default). Pure: the Plugin reads snapshots from
+    /// the game and carries out the actions, so every rule here is tested without
+    /// the game.
     ///
     /// A trip only counts once the player is seen to arrive. The player's own game
     /// can refuse a teleport without saying so (Player.TeleportTo: for two seconds
-    /// after spawning or using a portal), and a refused trip must not use up the
-    /// player's one trip back.
+    /// after spawning or using a portal).
+    ///
+    /// What it remembers (deaths seen, tombstones visited, where players respawn,
+    /// which beds they had) is kept per player id, so it survives a reconnect, but
+    /// not a server restart.
     /// </summary>
     internal sealed class Recall
     {
@@ -150,11 +175,23 @@ namespace MaiServer.Valheim.DeathRecall
         /// </summary>
         public static readonly TimeSpan ArriveTimeout = TimeSpan.FromSeconds(10);
         /// <summary>
-        /// Land a little above the tombstone, as a portal lands a player above its
-        /// target: a tombstone that settled into a slope would otherwise put the
-        /// player's feet under the surface.
+        /// Land a little above the target, as a portal does, so a spot that settled
+        /// into a slope never puts the player's feet under the surface.
         /// </summary>
         public const float LandAbove = 0.5f;
+        /// <summary>Beds are furniture: land on top of one rather than inside it.</summary>
+        public const float LandAboveBed = 1f;
+        /// <summary>
+        /// A lookup walks every object in the world. A player spamming the emote
+        /// gets one every few seconds, not twenty a second.
+        /// </summary>
+        public static readonly TimeSpan LookupCooldown = TimeSpan.FromSeconds(3);
+
+        private enum TripKind
+        {
+            Tombstone,
+            Home,
+        }
 
         private sealed class State
         {
@@ -163,25 +200,32 @@ namespace MaiServer.Valheim.DeathRecall
             public int EmoteBaseline;
             // Whether this mod has seen the player die, to explain a missing tombstone.
             public bool HasDeath;
-            // The tombstone a trip was last used for, by its time of death.
-            public bool HasUsed;
-            public long UsedTicks;
+            // Tombstones a trip was used for, when OncePerDeath is on.
+            public readonly HashSet<string> Used = new HashSet<string>(StringComparer.Ordinal);
+            // Where the game last respawned them after a death: exactly their spawn point then.
+            public bool HasRespawn;
+            public Vec3 RespawnAt;
+            public TimeSpan RespawnSeen;
+            // Beds this player owned the last time we looked, and when each first appeared
+            // (null: already there the first time we looked, so when is unknown).
+            public bool BedsKnown;
+            public readonly Dictionary<string, TimeSpan?> BedSeen = new Dictionary<string, TimeSpan?>(StringComparer.Ordinal);
+            // Throttle for the world lookup.
+            public bool HasLookedUp;
+            public TimeSpan LastLookup;
             // A trip on its way.
             public bool Pending;
+            public TripKind PendingKind;
             public TimeSpan SentAt;
             public Vec3 Target;
-            public long TargetTicks;
+            public string TargetId = "";
         }
 
         private readonly Dictionary<long, State> _players = new Dictionary<long, State>();
 
-        /// <param name="now">A steady clock, for the arrival timeout.</param>
-        /// <param name="newestTombstone">
-        /// The player's newest tombstone, or null. Only called when a player uses the
-        /// trigger emote, because finding it means looking through the world.
-        /// </param>
-        public List<RecallAction> Tick(IEnumerable<PlayerSnapshot> players, RecallRules rules, TimeSpan now,
-            Func<long, DeathSpot?> newestTombstone)
+        /// <param name="now">A steady clock.</param>
+        /// <param name="world">Consulted only when a player asks for a trip.</param>
+        public List<RecallAction> Tick(IEnumerable<PlayerSnapshot> players, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
             var actions = new List<RecallAction>();
             foreach (var p in players)
@@ -189,17 +233,23 @@ namespace MaiServer.Valheim.DeathRecall
                 if (!_players.TryGetValue(p.PlayerId, out var st))
                 {
                     // First sight: take the emote counter and the dead flag as they
-                    // stand, so nothing that happened before this mod was watching
-                    // triggers anything.
+                    // stand, so nothing from before this mod was watching triggers.
                     _players[p.PlayerId] = new State { Body = p.Body, EmoteBaseline = p.EmoteId, WasDead = p.Dead };
                     continue;
                 }
 
                 if (st.Body != p.Body)
                 {
-                    // A new body (a respawn, or a reconnect). Its emote counter starts
-                    // afresh. A trip in flight did not arrive in the old body. A body
-                    // first seen already dead still counts as a death, quietly.
+                    // A new body. After a death it is a respawn, and the game has put
+                    // it exactly at the player's spawn point: the one place the server
+                    // can learn it (it lives in the player's own profile). Otherwise
+                    // it is a reconnect, at wherever they logged out.
+                    if (st.WasDead && !p.Dead)
+                    {
+                        st.HasRespawn = true;
+                        st.RespawnAt = p.Position;
+                        st.RespawnSeen = now;
+                    }
                     st.Body = p.Body;
                     st.EmoteBaseline = p.EmoteId;
                     st.WasDead = p.Dead;
@@ -207,14 +257,11 @@ namespace MaiServer.Valheim.DeathRecall
                     if (st.Pending) GiveBack(p, st, actions);
                 }
 
-                if (p.Dead)
+                if (p.Dead && !st.WasDead)
                 {
-                    if (!st.WasDead)
-                    {
-                        st.HasDeath = true;
-                        st.Pending = false;
-                        actions.Add(RecallAction.Log($"{p.Name} died at {p.Position}"));
-                    }
+                    st.HasDeath = true;
+                    st.Pending = false;
+                    actions.Add(RecallAction.Log($"{p.Name} died at {p.Position}"));
                 }
                 st.WasDead = p.Dead;
 
@@ -223,9 +270,15 @@ namespace MaiServer.Valheim.DeathRecall
                     if (p.Position.DistanceTo(st.Target) <= ArrivedWithin)
                     {
                         st.Pending = false;
-                        st.HasUsed = true;
-                        st.UsedTicks = st.TargetTicks;
-                        actions.Add(RecallAction.Arrived($"{p.Name} is back at {st.Target}"));
+                        if (st.PendingKind == TripKind.Tombstone)
+                        {
+                            st.Used.Add(st.TargetId);
+                            actions.Add(RecallAction.Arrived($"{p.Name} is back at their tombstone, {st.Target}"));
+                        }
+                        else
+                        {
+                            actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
+                        }
                     }
                     else if (now - st.SentAt > ArriveTimeout)
                     {
@@ -237,59 +290,145 @@ namespace MaiServer.Valheim.DeathRecall
                 st.EmoteBaseline = p.EmoteId;
 
                 if (!rules.Enabled || p.Dead || st.Pending) continue;
-                if (!string.Equals(p.Emote, rules.Trigger, StringComparison.OrdinalIgnoreCase)) continue;
+                var toTombstone = Is(p.Emote, rules.Trigger);
+                var toHome = !toTombstone && Is(p.Emote, rules.HomeTrigger);
+                if (!toTombstone && !toHome) continue;
 
-                actions.AddRange(Decide(p, st, rules, now, newestTombstone(p.PlayerId)));
+                // Cheap refusals first: nothing below may cost a world lookup.
+                if (rules.BlockedBecause != null)
+                {
+                    actions.Add(RecallAction.Tell(p.PlayerId, rules.BlockedBecause));
+                    continue;
+                }
+                if (st.HasLookedUp && now - st.LastLookup < LookupCooldown) continue;
+                st.HasLookedUp = true;
+                st.LastLookup = now;
+
+                actions.AddRange(toTombstone ? ToTombstone(p, st, rules, now, world) : Home(p, st, now, world));
             }
             return actions;
         }
+
+        private static bool Is(string emote, string trigger) =>
+            trigger.Length > 0 && string.Equals(emote, trigger, StringComparison.OrdinalIgnoreCase);
 
         private static void GiveBack(PlayerSnapshot p, State st, List<RecallAction> actions)
         {
             st.Pending = false;
             actions.Add(RecallAction.Tell(p.PlayerId, "That did not work. Try again in a moment."));
-            actions.Add(RecallAction.Log($"{p.Name} did not arrive; the trip back is still theirs"));
+            actions.Add(RecallAction.Log($"{p.Name} did not arrive; the trip is still theirs"));
         }
 
-        private static IEnumerable<RecallAction> Decide(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now,
-            DeathSpot? tomb)
+        private static RecallAction[] Send(PlayerSnapshot p, State st, TimeSpan now, TripKind kind, Vec3 target, string id, string tell, string log)
         {
-            // Strictly the player's newest tombstone: the point is getting back to
-            // their things. It is in the world, so it survives a restart and covers
-            // deaths from before this mod was running, and it has come to rest, so
-            // the teleport (which lands at exactly the height it is given) puts them
-            // on the ground. The game removes a tombstone once it is emptied.
-            var death = tomb;
-            if (death == null)
-            {
-                // Plenty of players use the trigger emote just to use it: only speak
-                // up when there was a death to be confused about.
-                if (st.HasDeath)
-                    yield return RecallAction.Tell(p.PlayerId, "No tombstone to go back to: it has been emptied, or nothing was dropped.");
-                yield break;
-            }
-
-            // No time limit, deliberately: a tombstone from before this mod was running
-            // only carries game time, which sleeping fast-forwards, so a limit would
-            // mean different things for different deaths. One trip per tombstone, and
-            // the game removing an emptied one, already bound it.
-            if (rules.OncePerDeath && st.HasUsed && st.UsedTicks == death.WorldTicks)
-            {
-                yield return RecallAction.Tell(p.PlayerId, "You have already gone back since you last died.");
-                yield break;
-            }
-            if (rules.BlockedBecause != null)
-            {
-                yield return RecallAction.Tell(p.PlayerId, rules.BlockedBecause);
-                yield break;
-            }
-
             st.Pending = true;
+            st.PendingKind = kind;
             st.SentAt = now;
-            st.Target = death.Position.Up(LandAbove);
-            st.TargetTicks = death.WorldTicks;
-            yield return RecallAction.Teleport(p.PlayerId, st.Target, $"sending {p.Name} back to {death.Position}");
-            yield return RecallAction.Tell(p.PlayerId, "Taking you back to where you died.");
+            st.Target = target;
+            st.TargetId = id;
+            return new[] { RecallAction.Teleport(p.PlayerId, target, log), RecallAction.Tell(p.PlayerId, tell) };
+        }
+
+        /// <summary>
+        /// The tombstone a trip goes to. Strictly a tombstone: the point is getting
+        /// back to your things. The newest; with OncePerDeath on, the newest not yet
+        /// visited, so a player can work through several in turn.
+        /// </summary>
+        public static DeathSpot? PickTombstone(IReadOnlyList<DeathSpot> mine, ICollection<string> used, bool oncePerDeath)
+        {
+            DeathSpot? best = null;
+            foreach (var t in mine)
+            {
+                if (oncePerDeath && used.Contains(t.Id)) continue;
+                if (best == null || t.WorldTicks > best.WorldTicks
+                    || (t.WorldTicks == best.WorldTicks && string.CompareOrdinal(t.Id, best.Id) > 0))
+                    best = t;
+            }
+            return best;
+        }
+
+        private static IEnumerable<RecallAction> ToTombstone(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
+        {
+            var mine = world.TombstonesOf(p.PlayerId);
+            var tomb = PickTombstone(mine, st.Used, rules.OncePerDeath);
+            if (tomb == null)
+            {
+                if (mine.Count > 0)
+                    return new[] { RecallAction.Tell(p.PlayerId, "You have already been back to each of your tombstones.") };
+                // Plenty of players use the emote just to use it: only speak up when
+                // there was a death to be confused about.
+                return st.HasDeath
+                    ? new[] { RecallAction.Tell(p.PlayerId, "No tombstone to go back to: it has been emptied, or nothing was dropped.") }
+                    : Array.Empty<RecallAction>();
+            }
+            return Send(p, st, now, TripKind.Tombstone, tomb.Position.Up(LandAbove), tomb.Id,
+                "Taking you back to your tombstone.", $"sending {p.Name} back to their tombstone, {tomb.Position}");
+        }
+
+        /// <summary>
+        /// Home is the player's spawn point, which only their own game knows. The
+        /// server goes by the newest evidence it has: where the game last respawned
+        /// them, or a bed they have claimed since it last looked. Without either: the
+        /// one bed they own, or the world's start if they own none. Several beds and
+        /// no evidence: ask them to respawn once, rather than guess.
+        /// </summary>
+        private static IEnumerable<RecallAction> Home(PlayerSnapshot p, State st, TimeSpan now, IWorldLookup world)
+        {
+            var beds = world.BedsOf(p.PlayerId);
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var b in beds)
+            {
+                present.Add(b.Id);
+                if (!st.BedSeen.ContainsKey(b.Id)) st.BedSeen[b.Id] = st.BedsKnown ? now : (TimeSpan?)null;
+            }
+            foreach (var gone in new List<string>(st.BedSeen.Keys))
+                if (!present.Contains(gone)) st.BedSeen.Remove(gone);
+            st.BedsKnown = true;
+
+            BedSpot? newestBed = null;
+            var newestBedAt = TimeSpan.MinValue;
+            foreach (var b in beds)
+            {
+                var seen = st.BedSeen[b.Id];
+                if (seen.HasValue && seen.Value > newestBedAt)
+                {
+                    newestBed = b;
+                    newestBedAt = seen.Value;
+                }
+            }
+
+            Vec3 target;
+            string where;
+            if (st.HasRespawn && (newestBed == null || st.RespawnSeen >= newestBedAt))
+            {
+                target = st.RespawnAt.Up(LandAbove);
+                where = "where they last respawned";
+            }
+            else if (newestBed != null)
+            {
+                target = newestBed.Position.Up(LandAboveBed);
+                where = "their bed";
+            }
+            else if (beds.Count == 1)
+            {
+                target = beds[0].Position.Up(LandAboveBed);
+                where = "their bed";
+            }
+            else if (beds.Count == 0)
+            {
+                if (world.WorldStart is not Vec3 start)
+                    return new[] { RecallAction.Tell(p.PlayerId, "Could not find this world's starting point.") };
+                target = start.Up(LandAboveBed);
+                where = "the world's starting point";
+            }
+            else
+            {
+                return new[] { RecallAction.Tell(p.PlayerId,
+                    "You have claimed beds in more than one place. Respawn once, and this will know which one is yours.") };
+            }
+
+            return Send(p, st, now, TripKind.Home, target, "",
+                "Taking you home.", $"sending {p.Name} home to {where}, {target}");
         }
     }
 }

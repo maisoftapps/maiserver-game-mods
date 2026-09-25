@@ -9,16 +9,17 @@ using UnityEngine;
 
 namespace MaiServer.Valheim.DeathRecall
 {
-    /// <summary>The emotes a player can use as the trigger: Valheim's own Emotes, by name.</summary>
+    /// <summary>The emotes a player can use as a trigger: Valheim's own Emotes, by name. Off: none.</summary>
     public enum TriggerEmote
     {
+        Off,
         Wave, Sit, Challenge, Cheer, NoNoNo, ThumbsUp, Point, BlowKiss, Bow, Cower, Cry, Despair,
         Flex, ComeHere, Headbang, Kneel, Laugh, Roar, Shrug, Dance, Relax, Toast, Rest, Vibe, LoveYou,
     }
 
     /// <summary>
-    /// Lets a player go back to their tombstone, the bag of things they dropped when
-    /// they last died, by using an emote (cry, by default). Server only: the server watches each player's character, and asks
+    /// Two trips by emote: back to your tombstone, the bag of things you dropped
+    /// when you died (cry, by default), and home to your spawn point (thumbs up). Server only: the server watches each player's character, and asks
     /// the player's own game to teleport them with an RPC it already understands.
     /// See GameBridge.
     ///
@@ -29,7 +30,7 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.1.3";
+        public const string Version = "0.2.0";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -50,6 +51,9 @@ namespace MaiServer.Valheim.DeathRecall
 
         private ConfigEntry<bool> _enabled = null!;
         private ConfigEntry<TriggerEmote> _trigger = null!;
+        private ConfigEntry<TriggerEmote> _homeTrigger = null!;
+        private bool _worldReady;
+        private bool _firstScanLogged;
         private ConfigEntry<bool> _oncePerDeath = null!;
         private ConfigEntry<bool> _portalRules = null!;
 
@@ -66,11 +70,13 @@ namespace MaiServer.Valheim.DeathRecall
             GameBridge.Bind();
 
             _enabled = Config.Bind("General", "Enabled", false,
-                "On: a player can go back to their newest tombstone (where they dropped their things) by using the trigger emote. Off: nothing happens. " +
-                "The server cannot see what a player carries, so this ignores the portal rule about ore and metal: " +
-                "a player can use their trip back to carry metal out, or ore home.");
+                "On: players can go back to their newest tombstone, and home to their spawn point, by emote. Off: nothing happens. " +
+                "The server cannot see what a player carries, so these trips ignore the portal rule about ore and metal: " +
+                "a player can carry metal out to a tombstone, or ore home.");
             _trigger = Config.Bind("General", "TriggerEmote", TriggerEmote.Cry,
-                "The emote that sends a player back to their newest tombstone.");
+                "The emote that sends a player back to their newest tombstone. Off: no trips to tombstones.");
+            _homeTrigger = Config.Bind("General", "HomeEmote", TriggerEmote.ThumbsUp,
+                "The emote that sends a player home to their spawn point: their bed, or the world's start if they have none. Any time. Off: no trips home.");
             _oncePerDeath = Config.Bind("General", "OncePerDeath", false,
                 "On: one trip back per tombstone. Off: as many trips as they like while it is there.");
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
@@ -87,16 +93,21 @@ namespace MaiServer.Valheim.DeathRecall
                 _log.Untested(build, IssuesUrl);
 
             var game = GameBridge.EmoteNames();
-            var missing = Enum.GetNames(typeof(TriggerEmote)).Where(n => !game.Contains(n.ToLowerInvariant())).ToList();
+            var missing = Enum.GetNames(typeof(TriggerEmote)).Where(n => n != "Off" && !game.Contains(n.ToLowerInvariant())).ToList();
             if (missing.Count > 0) _log.Warn("emotes not in this build, they will never trigger: " + string.Join(", ", missing));
 
             _log.Info(_enabled.Value
-                ? $"on: {_trigger.Value} sends a player back to their newest tombstone ({Describe()})"
+                ? $"on ({Describe()})"
                 : "off: switch Enabled on to use it");
         }
 
+        private static string Emote(ConfigEntry<TriggerEmote> e) => e.Value == TriggerEmote.Off ? "" : e.Value.ToString().ToLowerInvariant();
+
         private string Describe() =>
-            $"{(_enabled.Value ? "on" : "off")}, trigger {_trigger.Value.ToString().ToLowerInvariant()}, " +
+            $"{(_enabled.Value ? "on" : "off")}, " +
+            $"tombstone {(_trigger.Value == TriggerEmote.Off ? "off" : Emote(_trigger))}, " +
+            $"home {(_homeTrigger.Value == TriggerEmote.Off ? "off" : Emote(_homeTrigger))}" +
+            (_trigger.Value != TriggerEmote.Off && _trigger.Value == _homeTrigger.Value ? " (same emote: tombstone wins)" : "") + ", " +
             $"{(_oncePerDeath.Value ? "one trip per tombstone" : "any number of trips")}, " +
             $"portal rules {(_portalRules.Value ? "followed" : "ignored")}";
 
@@ -118,13 +129,32 @@ namespace MaiServer.Valheim.DeathRecall
         {
             if (!GameBridge.ServerReady) return;
 
+            // The prefab list exists only once a world is loaded: resolve what a
+            // lookup needs on the first tick there is one, and step aside at once if
+            // the game no longer has it (never a warning per player per cry).
+            if (!_worldReady)
+            {
+                try
+                {
+                    GameBridge.PrepareWorld();
+                    _worldReady = true;
+                    _log.Info($"world ready: {GameBridge.BedKinds} kinds of bed");
+                }
+                catch (Exception e)
+                {
+                    _guard.Disable($"cannot find tombstones and beds in this game build: {e.GetType().Name}: {e.Message}");
+                    return;
+                }
+            }
+
             // A character whose profile id has not arrived yet cannot be told apart
             // from anyone else; the next tick will have it.
             var players = GameBridge.Players().Where(p => p.Snapshot.PlayerId != 0).ToList();
             var rules = new RecallRules
             {
                 Enabled = _enabled.Value,
-                Trigger = _trigger.Value.ToString().ToLowerInvariant(),
+                Trigger = Emote(_trigger),
+                HomeTrigger = Emote(_homeTrigger),
                 OncePerDeath = _oncePerDeath.Value,
                 BlockedBecause = _portalRules.Value ? GameBridge.PortalRuleBlocks() : null,
             };
@@ -132,7 +162,7 @@ namespace MaiServer.Valheim.DeathRecall
             var zdoOf = new Dictionary<long, ZDO>();
             foreach (var (snapshot, zdo) in players) zdoOf[snapshot.PlayerId] = zdo;
 
-            var actions = _recall.Tick(players.Select(p => p.Snapshot), rules, _clock.Elapsed, GameBridge.NewestTombstone);
+            var actions = _recall.Tick(players.Select(p => p.Snapshot), rules, _clock.Elapsed, new WorldLookup(this));
             foreach (var action in actions)
             {
                 switch (action.Kind)
@@ -150,6 +180,64 @@ namespace MaiServer.Valheim.DeathRecall
                     case RecallActionKind.Tell when zdoOf.TryGetValue(action.PlayerId, out var zdo):
                         GameBridge.Tell(zdo, action.Text);
                         break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// One world scan per tick at most, shared by every player who asked in that
+        /// tick, and none at all in a tick where nobody asked. A failure answers
+        /// "nothing there" for this tick rather than losing the whole tick's
+        /// decisions, and is logged.
+        /// </summary>
+        private sealed class WorldLookup : IWorldLookup
+        {
+            private static readonly IReadOnlyList<DeathSpot> NoTombstones = Array.Empty<DeathSpot>();
+            private static readonly IReadOnlyList<BedSpot> NoBeds = Array.Empty<BedSpot>();
+
+            private readonly Plugin _plugin;
+            private Dictionary<long, List<DeathSpot>>? _tombstones;
+            private Dictionary<long, List<BedSpot>>? _beds;
+
+            public WorldLookup(Plugin plugin) => _plugin = plugin;
+
+            public IReadOnlyList<DeathSpot> TombstonesOf(long playerId) =>
+                Scan() && _tombstones!.TryGetValue(playerId, out var t) ? t : NoTombstones;
+
+            public IReadOnlyList<BedSpot> BedsOf(long playerId) =>
+                Scan() && _beds!.TryGetValue(playerId, out var b) ? b : NoBeds;
+
+            public Vec3? WorldStart
+            {
+                get
+                {
+                    try { return GameBridge.WorldStart(); }
+                    catch (Exception e) { _plugin._log.Warn($"world start lookup failed: {e.GetType().Name}: {e.Message}"); return null; }
+                }
+            }
+
+            private bool Scan()
+            {
+                if (_tombstones != null) return true;
+                try
+                {
+                    var clock = Stopwatch.StartNew();
+                    var (tombstones, beds, looked) = GameBridge.Scan();
+                    _tombstones = tombstones;
+                    _beds = beds;
+                    if (!_plugin._firstScanLogged)
+                    {
+                        _plugin._firstScanLogged = true;
+                        _plugin._log.Info($"first lookup: {looked} objects in {clock.ElapsedMilliseconds} ms");
+                    }
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    _plugin._log.Warn($"world lookup failed: {e.GetType().Name}: {e.Message}");
+                    _tombstones = new Dictionary<long, List<DeathSpot>>();
+                    _beds = new Dictionary<long, List<BedSpot>>();
+                    return false;
                 }
             }
         }

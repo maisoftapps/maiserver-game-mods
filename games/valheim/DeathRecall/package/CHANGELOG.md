@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0
+
+- Home: thumbs up (HomeEmote) takes a player home to their spawn point, any
+  time. Their spawn point never leaves their own machine, so the server goes
+  by what it can see: where the game last respawned them, or the bed they
+  claimed most recently, or their only bed, or the world's start if they have
+  none. Several beds and nothing to go on: it asks them to respawn once.
+- Either trip can be switched off on its own (Off).
+- Finding tombstones and beds looks through the whole world, so it happens at
+  most once per tick, only when someone asks, and each player gets one every
+  few seconds however fast they emote. The first one's cost is logged.
+- OncePerDeath remembers every tombstone visited, not just the last, and sends
+  a player to the newest one they have not been to.
+- Messages say "tombstone", not "where you died".
+
 ## 0.1.3
 
 - OncePerDeath is off by default: as many trips as a player likes while the

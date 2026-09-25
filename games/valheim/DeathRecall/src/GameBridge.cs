@@ -33,6 +33,13 @@ namespace MaiServer.Valheim.DeathRecall
     ///   writes s_owner (the owner's player id) and TombStone.Awake stamps
     ///   s_timeOfDeath with ZNet.GetTime() ticks the first time. It lives in the
     ///   world save, and the game removes it once it is emptied.
+    /// - A bed is any prefab with a Bed component. Claiming one (Bed.Interact ->
+    ///   SetOwner) writes s_owner; claiming another does not clear the first. The
+    ///   spawn point itself (PlayerProfile.SetCustomSpawnPoint) never leaves the
+    ///   player's machine, which is why Recall infers home from evidence.
+    /// - The world's start is ZoneSystem.GetLocationIcon(Game.m_StartLocation),
+    ///   which a server answers from its placed location instances, exactly as
+    ///   Game.FindSpawnPoint uses it.
     /// </summary>
     internal static class GameBridge
     {
@@ -49,8 +56,12 @@ namespace MaiServer.Valheim.DeathRecall
         /// enum cannot shift them); the ZDOVars hashes and ZNetPeer.m_characterID by
         /// touching them here, which resolves them now rather than on the first tick.
         /// </summary>
+        private static FieldInfo _allZdos = null!;
+
         public static void Bind()
         {
+            _allZdos = typeof(ZDOMan).GetField("m_objectsByID", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingFieldException("ZDOMan.m_objectsByID not found in this game build");
             _noPortals = Key("NoPortals");
             _noBossPortals = Key("NoBossPortals");
             _activeBosses = Key("activeBosses");
@@ -115,36 +126,68 @@ namespace MaiServer.Valheim.DeathRecall
             return null;
         }
 
-        private static string? _tombstonePrefab;
+        private static int _tombstoneHash;
+        private static HashSet<int> _bedHashes = new HashSet<int>();
 
         /// <summary>
-        /// The player's newest tombstone, or null. Looks through every ZDO of the
-        /// tombstone prefab, so it is only called when a player uses the trigger.
-        /// The prefab is read from the Player prefab's own m_tombstone, not guessed.
+        /// The prefabs a lookup looks for, read from the game's own prefab list once
+        /// the world is loaded (ZNetScene exists only then): the Player prefab's
+        /// m_tombstone, and every prefab with a Bed component. Utils.GetPrefabName is
+        /// what ZNetView hashes, so a renamed clone still matches.
         /// </summary>
-        public static DeathSpot? NewestTombstone(long playerId)
+        public static void PrepareWorld()
         {
-            if (_tombstonePrefab == null)
-            {
-                var player = ZNetScene.instance.GetPrefab("Player")?.GetComponent<Player>();
-                _tombstonePrefab = player?.m_tombstone?.name
-                    ?? throw new MissingFieldException("the Player prefab has no m_tombstone in this game build");
-            }
+            var scene = ZNetScene.instance ?? throw new InvalidOperationException("no ZNetScene yet");
+            var player = scene.GetPrefab("Player") ?? throw new MissingMemberException("no Player prefab in this game build");
+            var tomb = player.GetComponent<Player>()?.m_tombstone
+                ?? throw new MissingFieldException("the Player prefab has no m_tombstone in this game build");
+            _tombstoneHash = Utils.GetPrefabName(tomb).GetStableHashCode();
+            _bedHashes = new HashSet<int>();
+            foreach (var prefab in scene.m_prefabs)
+                if (prefab != null && prefab.GetComponent<Bed>() != null)
+                    _bedHashes.Add(Utils.GetPrefabName(prefab).GetStableHashCode());
+            if (_bedHashes.Count == 0) throw new MissingMemberException("no bed prefabs in this game build");
+        }
 
-            var zdos = new List<ZDO>();
-            var index = 0;
-            while (!ZDOMan.instance.GetAllZDOsWithPrefabIterative(_tombstonePrefab, zdos, ref index)) { }
+        public static int BedKinds => _bedHashes.Count;
 
-            DeathSpot? newest = null;
-            foreach (var zdo in zdos)
+        /// <summary>
+        /// Every tombstone and claimed bed in the world, by owner, in one pass over
+        /// every object the server holds (the whole world: ZDOMan loads it all).
+        /// </summary>
+        public static (Dictionary<long, List<DeathSpot>> Tombstones, Dictionary<long, List<BedSpot>> Beds, int Looked) Scan()
+        {
+            var tombstones = new Dictionary<long, List<DeathSpot>>();
+            var beds = new Dictionary<long, List<BedSpot>>();
+            var all = (Dictionary<ZDOID, ZDO>)_allZdos.GetValue(ZDOMan.instance)!;
+            foreach (var zdo in all.Values)
             {
-                if (zdo.GetLong(ZDOVars.s_owner) != playerId) continue;
-                var ticks = zdo.GetLong(ZDOVars.s_timeOfDeath);
-                if (newest != null && ticks <= newest.WorldTicks) continue;
+                var prefab = zdo.GetPrefab();
+                var isTomb = prefab == _tombstoneHash;
+                if (!isTomb && !_bedHashes.Contains(prefab)) continue;
+                var owner = zdo.GetLong(ZDOVars.s_owner);
+                if (owner == 0) continue;
                 var pos = zdo.GetPosition();
-                newest = new DeathSpot(new Vec3(pos.x, pos.y, pos.z), ticks);
+                var at = new Vec3(pos.x, pos.y, pos.z);
+                if (isTomb)
+                {
+                    if (!tombstones.TryGetValue(owner, out var list)) tombstones[owner] = list = new List<DeathSpot>();
+                    list.Add(new DeathSpot(zdo.m_uid.ToString(), at, zdo.GetLong(ZDOVars.s_timeOfDeath)));
+                }
+                else
+                {
+                    if (!beds.TryGetValue(owner, out var list)) beds[owner] = list = new List<BedSpot>();
+                    list.Add(new BedSpot(zdo.m_uid.ToString(), at));
+                }
             }
-            return newest;
+            return (tombstones, beds, all.Count);
+        }
+
+        /// <summary>The world's start, or null if it has none.</summary>
+        public static Vec3? WorldStart()
+        {
+            if (Game.instance == null || !ZoneSystem.instance.GetLocationIcon(Game.instance.m_StartLocation, out var pos)) return null;
+            return new Vec3(pos.x, pos.y, pos.z);
         }
 
         public static void Teleport(ZDO player, Vec3 to) =>
