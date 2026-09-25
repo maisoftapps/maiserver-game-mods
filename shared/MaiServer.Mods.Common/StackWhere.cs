@@ -15,7 +15,8 @@ namespace MaiServer.Mods.Common
         private static readonly Regex Frame = new Regex(@"^\s*at\s+([^\s(]+)\s*\(");
         // A game method another mod patched runs as a generated copy:
         // "  at (wrapper dynamic-method) ZoneSystem.DMD<ZoneSystem::SendGlobalKeys>(ZoneSystem,long)".
-        private static readonly Regex Patched = new Regex(@"DMD<([^>]+)>");
+        // Greedy up to the argument list, so a generic name keeps its own <...>.
+        private static readonly Regex Patched = new Regex(@"DMD<(.+)>\(");
 
         /// <summary>
         /// The innermost frames, innermost first, joined with " &lt; " (read: "called

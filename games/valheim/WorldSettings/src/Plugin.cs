@@ -118,7 +118,6 @@ namespace MaiServer.Valheim.WorldSettings
             var world = GameBridge.CurrentWorld;
             if (!ReferenceEquals(world, _world))
             {
-                _world = world;
                 _touched = new HashSet<string>(StringComparer.Ordinal);
                 _sendOwed = false;
                 if (_bridge.ServerHandlesKeyBroadcast())
@@ -126,6 +125,9 @@ namespace MaiServer.Valheim.WorldSettings
                     _guard.Disable("this game build handles the key broadcast on the server, so applying would rewrite the world file");
                     return;
                 }
+                // Only once the check has passed: were it to throw, the world must
+                // not count as checked, or the next tick would apply unchecked.
+                _world = world;
             }
 
             var wanted = new Dictionary<string, KeyState?>(StringComparer.Ordinal);

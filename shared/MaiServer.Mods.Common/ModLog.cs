@@ -38,7 +38,11 @@ namespace MaiServer.Mods.Common
 
         public void Info(string message) => _log.LogInfo($"{_tag} {message}");
 
-        /// <summary>One structured event: a single-line JSON object, versioned by its own "v".</summary>
+        /// <summary>
+        /// One structured event: a single-line JSON object, versioned by its own "v".
+        /// The caller passes it encoded and on one line (Base's Json escapes every
+        /// line break); a host reads one event per line.
+        /// </summary>
         public void Event(string json) => _log.LogInfo($"{_tag} event {json}");
 
         public void Warn(string message) => _log.LogWarning($"{_tag} {message}");

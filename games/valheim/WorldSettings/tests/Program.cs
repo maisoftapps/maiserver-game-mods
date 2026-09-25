@@ -264,13 +264,37 @@ return Check.Run(
 
     ("switching a flag on and off is never mistaken for a fight", () =>
     {
+        var spec = Settings.All.Single(s => s.Key == "nobuildcost");
+        var on = new KeyChange(spec, KeyState.Of(""), restoringWorld: false).ChurnToken;
+        var off = new KeyChange(spec, KeyState.Absent, restoringWorld: false).ChurnToken;
         var guard = new ChurnGuard();
         var t = TimeSpan.Zero;
         for (var i = 0; i < 12; i++)
         {
             t += TimeSpan.FromSeconds(1);
-            Check.That(!guard.Record("nobuildcost", i % 2 == 0 ? "nobuildcost" : "-nobuildcost", t), $"toggle {i}");
+            Check.That(!guard.Record("nobuildcost", i % 2 == 0 ? on : off, t), $"toggle {i}");
         }
+    }),
+
+    ("a removal has no line, and says so rather than failing somewhere else", () =>
+    {
+        var spec = Settings.All.Single(s => s.Key == "nobuildcost");
+        var off = new KeyChange(spec, KeyState.Absent, restoringWorld: true);
+        try
+        {
+            _ = off.Line;
+            Check.That(false, "Line should throw for a removal");
+        }
+        catch (InvalidOperationException e)
+        {
+            Check.That(e.Message.Contains("nobuildcost"), e.Message);
+        }
+    }),
+
+    ("a patched generic method keeps its own angle brackets", () =>
+    {
+        const string patched = "  at (wrapper dynamic-method) ZNetView.DMD<ZNetView::Register<T>>(ZNetView,string)\r\n";
+        Check.Equal("ZNetView.Register<T>", MaiServer.Mods.Common.StackWhere.Of(patched));
     }),
 
     ("something that keeps putting back a key held off is paused, like any other fight", () =>

@@ -49,6 +49,7 @@ without guessing.
 [maiServer.<Mod>] applied: <what changed>
 [maiServer.<Mod>] untested build <build>: running, report issues at <url>
 [maiServer.<Mod>] disabled: <reason>
+[maiServer.<Mod>] event <one JSON object on one line, with its format version in "v">
 ```
 
 A host reads a mod's health from these without knowing anything else about
