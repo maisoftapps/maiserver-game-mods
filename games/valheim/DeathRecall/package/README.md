@@ -63,8 +63,10 @@ the server is running.
   `BepInEx/maiServer/deathrecall-waysback.txt`, per world. It takes you to
   exactly where you stood: if that floor has since been taken down, you land
   where it was and fall.
-- **Thumbs up is a common emote.** Once this is on, it takes players home.
-  Tell your players, or pick a different HomeEmote.
+- **Thumbs up is a common emote.** Once this is on, it takes players home,
+  and on home ground, while there is a way back, it takes them back to where
+  they last set off from, however long ago. Tell your players, pick a
+  different HomeEmote, or set WayBackMinutes.
 - A trip only counts once the player arrives. The game refuses a teleport for
   two seconds after spawning or using a portal; if that happens, they are told
   to try again.

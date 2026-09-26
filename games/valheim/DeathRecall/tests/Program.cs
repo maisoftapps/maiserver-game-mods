@@ -509,6 +509,26 @@ return Check.Run(
         Check.Equal(0, late.WayBacks().Count);
     }),
 
+    ("a restored way back is cleared if the player is first seen dead", () =>
+    {
+        var kept = WentHome(1, 2).WayBacks();
+        var after = new Recall();
+        after.Restore(kept);
+        Tick(after, Snap(body: "b9", dead: true, pos: bag), 0);
+        Check.That(after.WayBacksChanged && after.WayBacks().Count == 0, "cleared, and due to be saved");
+        Tick(after, Snap(body: "b10", pos: home), 0.1);                      // respawns at home
+        Check.That(!ThumbsAt(after, 1, home, 1, body: "b10").Any(x => x.Kind == RecallActionKind.Teleport && x.To.X == 900f), "not back");
+    }),
+
+    ("past a limit a way back is gone for good: lifting the limit later does not bring it back", () =>
+    {
+        var r = WentHome(1, 2);
+        r.Saved();
+        Tick(r, Snap(body: "b2", emoteId: 1, pos: far), 20, On(x => x.WayBackFor = Min(15)));   // just ticking, away from home
+        Check.That(r.WayBacksChanged && r.WayBacks().Count == 0, "expired while away, and due to be saved");
+        NotBack(ThumbsAt(r, 2, home, 21));                                   // no limit now
+    }),
+
     ("a death, a tombstone trip and using it each clear it, and each is due to be saved", () =>
     {
         var r = WentHome(1, 2);
@@ -549,7 +569,9 @@ return Check.Run(
             Check.Equal(armed, back.ArmedUtc);
             Check.Equal(7L, f.Load(6).Single().PlayerId);
             // This world's are replaced whole: an empty list clears them, the other world stays.
+            System.IO.File.AppendAllText(f.Location, "not a line\n");
             f.Save(5, Array.Empty<WayBack>());
+            Check.That(System.IO.File.ReadAllText(f.Location).Contains("not a line\n"), "a line that does not read is kept as it is");
             Check.Equal(0, f.Load(5).Count);
             Check.Equal(1, f.Load(6).Count);
             Check.That(System.IO.File.ReadAllText(f.Location).StartsWith("// maiServer DeathRecall"), "header");

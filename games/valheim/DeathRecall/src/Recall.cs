@@ -281,7 +281,7 @@ namespace MaiServer.Valheim.DeathRecall
         public Recall(DateTime? epochUtc = null) =>
             _epoch = epochUtc ?? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        /// <summary>A way back was armed or cleared since <see cref="WayBacks"/> was last called.</summary>
+        /// <summary>A way back was armed or cleared since the last <see cref="Saved"/>.</summary>
         public bool WayBacksChanged { get; private set; }
 
         /// <summary>Every player's way back now, for the file.</summary>
@@ -322,6 +322,11 @@ namespace MaiServer.Valheim.DeathRecall
         public List<RecallAction> Tick(IEnumerable<PlayerSnapshot> players, RecallRules rules, TimeSpan now, IWorldLookup world)
         {
             var actions = new List<RecallAction>();
+            // Past a limit, a way back is gone for good, online or not: lifting the
+            // limit later must not bring it back.
+            if (rules.WayBackFor is TimeSpan limit)
+                foreach (var st in _players.Values)
+                    if (st.HasWayBack && now - st.WayBackAt > limit) ClearWayBack(st);
             foreach (var p in players)
             {
                 var tracksHome = rules.Enabled && rules.HomeTrigger.Length > 0;
@@ -336,7 +341,9 @@ namespace MaiServer.Valheim.DeathRecall
                     st.Body = p.Body;
                     st.EmoteBaseline = p.EmoteId;
                     st.WasDead = p.Dead;
-                    st.HasDeath = p.Dead;
+                    // Dead already: a way back kept from before is somewhere they have
+                    // since left behind, as with any death.
+                    if (p.Dead) Died(st);
                     if (tracksHome) Baseline(st, world.BedsOf(p.PlayerId), null);
                     continue;
                 }

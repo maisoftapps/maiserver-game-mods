@@ -50,12 +50,19 @@ namespace MaiServer.Valheim.DeathRecall
                 + string.Concat(now.OrderBy(w => w.PlayerId).Select(w => Line(worldUid, w) + "\n"));
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, text);
+            // On disk before the rename, so a power cut never leaves an empty file.
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+            {
+                var bytes = new System.Text.UTF8Encoding(false).GetBytes(text);
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
             if (File.Exists(_path)) File.Replace(tmp, _path, null);
             else File.Move(tmp, _path);
         }
 
-        private static string N(float f) => f.ToString("R", CultureInfo.InvariantCulture);
+        // G9 round-trips every float on every runtime ("R" has not always, on Mono).
+        private static string N(float f) => f.ToString("G9", CultureInfo.InvariantCulture);
 
         internal static string Line(long worldUid, WayBack w) => string.Join(" ",
             worldUid.ToString(CultureInfo.InvariantCulture), w.PlayerId.ToString(CultureInfo.InvariantCulture),

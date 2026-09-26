@@ -50,6 +50,9 @@ namespace MaiServer.Valheim.DeathRecall
         private object? _world;
         private WayBackFile _waysBack = null!;
         private long _worldUid;
+        // Only once this world's ways back were read: a save replaces the world's
+        // lines whole, and must never do so over ones it could not read.
+        private bool _canSave;
         private float _nextSave;
         private bool _saveWarned;
         private float _nextWatch;
@@ -160,9 +163,12 @@ namespace MaiServer.Valheim.DeathRecall
             var world = GameBridge.CurrentWorld;
             if (!ReferenceEquals(world, _world))
             {
+                // Anything still waiting to be written belongs to the world being left.
+                SaveWaysBack(force: true);
                 _world = world;
                 _recall = NewRecall();
                 _worldReady = false;
+                _canSave = false;
             }
 
             // The prefab list exists only once a world is loaded: resolve what a
@@ -235,11 +241,13 @@ namespace MaiServer.Valheim.DeathRecall
                 _worldUid = GameBridge.WorldUid;
                 var kept = _waysBack.Load(_worldUid);
                 _recall.Restore(kept);
+                _canSave = true;
                 _log.Info($"ways back: {kept.Count} kept from before ({_waysBack.Location})");
             }
             catch (Exception e)
             {
-                _log.Warn($"could not read the ways back kept from before, starting without them: {e.GetType().Name}: {e.Message}");
+                // Not saved over either, until the server restarts: the file keeps them.
+                _log.Warn($"could not read the ways back kept from before; this run neither uses nor saves them: {e.GetType().Name}: {e.Message}");
             }
         }
 
@@ -247,9 +255,9 @@ namespace MaiServer.Valheim.DeathRecall
         /// Written when one is armed or cleared. A failed write is tried again every
         /// 10 s, warned about once, and never costs the trips themselves.
         /// </summary>
-        private void SaveWaysBack()
+        private void SaveWaysBack(bool force = false)
         {
-            if (!_recall.WayBacksChanged || Time.unscaledTime < _nextSave) return;
+            if (!_canSave || !_recall.WayBacksChanged || (!force && Time.unscaledTime < _nextSave)) return;
             try
             {
                 _waysBack.Save(_worldUid, _recall.WayBacks());
