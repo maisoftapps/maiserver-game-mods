@@ -121,6 +121,30 @@ namespace MaiServer.Valheim.DeathRecall
         /// told to the player. Null when nothing forbids it.
         /// </summary>
         public string? BlockedBecause { get; set; }
+        /// <summary>
+        /// How long a way back lasts after the trip home. Null: until it is used, or
+        /// replaced (Darryl, 2026-09-26: keep it, across logouts and restarts).
+        /// </summary>
+        public TimeSpan? WayBackFor { get; set; }
+    }
+
+    /// <summary>One player's way back, as kept across a restart (see WayBackFile).</summary>
+    internal sealed class WayBack
+    {
+        public WayBack(long playerId, Vec3 to, Vec3 landed, DateTime armedUtc)
+        {
+            PlayerId = playerId;
+            To = to;
+            Landed = landed;
+            ArmedUtc = armedUtc;
+        }
+
+        public long PlayerId { get; }
+        /// <summary>Where the trip home set off from: where the way back goes.</summary>
+        public Vec3 To { get; }
+        /// <summary>Where the trip home put them: home ground is measured from here.</summary>
+        public Vec3 Landed { get; }
+        public DateTime ArmedUtc { get; }
     }
 
     internal enum RecallActionKind
@@ -169,7 +193,8 @@ namespace MaiServer.Valheim.DeathRecall
     ///
     /// What it remembers (deaths seen, tombstones visited, where players respawn,
     /// which beds they had) is kept per player id, so it survives a reconnect, but
-    /// not a server restart.
+    /// not a server restart. Except each player's way back: the Plugin keeps
+    /// those in a file (<see cref="WayBacks"/>, <see cref="Restore"/>).
     /// </summary>
     internal sealed class Recall
     {
@@ -188,12 +213,6 @@ namespace MaiServer.Valheim.DeathRecall
         public const float LandAbove = 0.5f;
         /// <summary>Game.FindSpawnPoint puts a player at the world's start this far above its marker.</summary>
         public const float LandAboveStart = 2f;
-        /// <summary>
-        /// How long a way back lasts. Inside a base every trip home arms one, and a
-        /// thumbs up an hour later on the far side of the fort means "home", not
-        /// "back to that spot from an hour ago".
-        /// </summary>
-        public static readonly TimeSpan WayBackFor = TimeSpan.FromMinutes(15);
         /// <summary>A respawn within this of a bed's spawn spot was at that bed.</summary>
         public const float AtBedWithin = 3f;
         /// <summary>
@@ -212,6 +231,9 @@ namespace MaiServer.Valheim.DeathRecall
 
         private sealed class State
         {
+            // False for a player known only from a restored way back: their first
+            // sight still takes the baselines below.
+            public bool Seen;
             public string Body = "";
             public bool WasDead;
             public int EmoteBaseline;
@@ -252,6 +274,48 @@ namespace MaiServer.Valheim.DeathRecall
         }
 
         private readonly Dictionary<long, State> _players = new Dictionary<long, State>();
+        // Wall time at the steady clock's zero, so a way back's age survives a restart.
+        private readonly DateTime _epoch;
+
+        /// <param name="epochUtc">Wall time (UTC) when the steady clock passed to Tick read zero.</param>
+        public Recall(DateTime? epochUtc = null) =>
+            _epoch = epochUtc ?? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        /// <summary>A way back was armed or cleared since <see cref="WayBacks"/> was last called.</summary>
+        public bool WayBacksChanged { get; private set; }
+
+        /// <summary>Every player's way back now, for the file.</summary>
+        public List<WayBack> WayBacks()
+        {
+            var list = new List<WayBack>();
+            foreach (var kv in _players)
+                if (kv.Value.HasWayBack)
+                    list.Add(new WayBack(kv.Key, kv.Value.WayBackTo, kv.Value.HomeLanded, _epoch + kv.Value.WayBackAt));
+            return list;
+        }
+
+        /// <summary>What <see cref="WayBacks"/> returned is on disk.</summary>
+        public void Saved() => WayBacksChanged = false;
+
+        /// <summary>The ways back kept from before a restart. Call before the first Tick.</summary>
+        public void Restore(IEnumerable<WayBack> kept)
+        {
+            foreach (var w in kept)
+            {
+                if (!_players.TryGetValue(w.PlayerId, out var st)) _players[w.PlayerId] = st = new State();
+                st.HasWayBack = true;
+                st.WayBackTo = w.To;
+                st.HomeLanded = w.Landed;
+                st.WayBackAt = w.ArmedUtc - _epoch;
+            }
+        }
+
+        private void ClearWayBack(State st)
+        {
+            if (!st.HasWayBack) return;
+            st.HasWayBack = false;
+            WayBacksChanged = true;
+        }
 
         /// <param name="now">A steady clock.</param>
         /// <param name="world">Consulted only when a player asks for a trip.</param>
@@ -261,13 +325,18 @@ namespace MaiServer.Valheim.DeathRecall
             foreach (var p in players)
             {
                 var tracksHome = rules.Enabled && rules.HomeTrigger.Length > 0;
-                if (!_players.TryGetValue(p.PlayerId, out var st))
+                if (!_players.TryGetValue(p.PlayerId, out var st) || !st.Seen)
                 {
                     // First sight: take the emote counter and the dead flag as they
                     // stand, so nothing from before this mod was watching triggers,
                     // and the beds they own now as the baseline for "claimed since".
-                    st = new State { Body = p.Body, EmoteBaseline = p.EmoteId, WasDead = p.Dead, HasDeath = p.Dead };
-                    _players[p.PlayerId] = st;
+                    // A way back restored from before a restart is kept.
+                    if (st == null) _players[p.PlayerId] = st = new State();
+                    st.Seen = true;
+                    st.Body = p.Body;
+                    st.EmoteBaseline = p.EmoteId;
+                    st.WasDead = p.Dead;
+                    st.HasDeath = p.Dead;
                     if (tracksHome) Baseline(st, world.BedsOf(p.PlayerId), null);
                     continue;
                 }
@@ -319,7 +388,7 @@ namespace MaiServer.Valheim.DeathRecall
                             st.Used.Add(st.TargetId);
                             // The tombstone is where they are now: a way back from
                             // before it is somewhere they have since left behind.
-                            st.HasWayBack = false;
+                            ClearWayBack(st);
                             actions.Add(RecallAction.Arrived($"{p.Name} is back at their tombstone, {st.Target}"));
                         }
                         else if (st.PendingKind == TripKind.Home)
@@ -335,11 +404,12 @@ namespace MaiServer.Valheim.DeathRecall
                             st.WayBackTo = st.HomeSetOffFrom;
                             st.HomeLanded = st.Target;
                             st.WayBackAt = now;
+                            WayBacksChanged = true;
                             actions.Add(RecallAction.Arrived($"{p.Name} is home, {st.Target}"));
                         }
                         else
                         {
-                            st.HasWayBack = false;
+                            ClearWayBack(st);
                             actions.Add(RecallAction.Arrived($"{p.Name} is back where they were, {st.Target}"));
                         }
                     }
@@ -366,8 +436,9 @@ namespace MaiServer.Valheim.DeathRecall
                 // The way back is a place already known: no world lookup, no cooldown.
                 // Only from home: on home ground, and nearer home than the spot it
                 // goes to, so standing at (or near) that spot the emote means home,
-                // never a trip onto their own feet. And only while it is fresh.
-                if (toHome && st.HasWayBack && now - st.WayBackAt > WayBackFor) st.HasWayBack = false;
+                // never a trip onto their own feet. And, if the owner set a limit, only
+                // while it is fresh.
+                if (toHome && st.HasWayBack && rules.WayBackFor is TimeSpan lasts && now - st.WayBackAt > lasts) ClearWayBack(st);
                 if (toHome && st.HasWayBack
                     && p.Position.DistanceTo(st.HomeLanded) <= rules.HomeRange
                     && p.Position.DistanceTo(st.HomeLanded) < p.Position.DistanceTo(st.WayBackTo))
@@ -393,17 +464,23 @@ namespace MaiServer.Valheim.DeathRecall
         /// Said on the way home. Every trip home leaves a way back (GoHome sends
         /// none from beside home), and that is the half nobody expects.
         /// </summary>
-        private static readonly string HomeTell =
-            $"Taking you home. Use the same emote here within {(int)WayBackFor.TotalMinutes} minutes to go back.";
+        public static string HomeTell(TimeSpan? wayBackFor) => wayBackFor is TimeSpan lasts
+            ? $"Taking you home. Use the same emote here within {Lasting(lasts)} to go back."
+            : "Taking you home. Use the same emote here to go back.";
+
+        private static string Lasting(TimeSpan t) =>
+            t.TotalMinutes < 120 ? $"{(int)t.TotalMinutes} minute{((int)t.TotalMinutes == 1 ? "" : "s")}"
+            : t.TotalHours < 48 ? $"{(int)t.TotalHours} hours"
+            : $"{(int)t.TotalDays} days";
 
         /// <summary>
         /// A death: the cry is the trip that matters now, and a way back from before
         /// it is somewhere they have since left behind.
         /// </summary>
-        private static void Died(State st)
+        private void Died(State st)
         {
             st.HasDeath = true;
-            st.HasWayBack = false;
+            ClearWayBack(st);
         }
 
         /// <summary>
@@ -552,7 +629,7 @@ namespace MaiServer.Valheim.DeathRecall
         private static IEnumerable<RecallAction> GoHome(PlayerSnapshot p, State st, TimeSpan now, Vec3 target, RecallRules rules, string log) =>
             p.Position.DistanceTo(target) <= ArrivedWithin
                 ? new[] { RecallAction.Tell(p.PlayerId, "You're already home.") }
-                : Send(p, st, now, TripKind.Home, target, "", HomeTell, log);
+                : Send(p, st, now, TripKind.Home, target, "", HomeTell(rules.WayBackFor), log);
 
         private static IEnumerable<RecallAction> Start(PlayerSnapshot p, State st, RecallRules rules, TimeSpan now, IWorldLookup world)
         {

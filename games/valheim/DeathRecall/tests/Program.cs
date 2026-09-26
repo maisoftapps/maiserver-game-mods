@@ -329,10 +329,15 @@ return Check.Run(
 
     // ---- the way back ----------------------------------------------------------
 
-    ("the trip home says the same emote brings them back", () =>
+    ("the trip home says the same emote brings them back, and for how long if the owner set a limit", () =>
     {
         var tell = Thumbs(Died(), 1, 2).Single(a => a.Kind == RecallActionKind.Tell);
-        Check.Equal("Taking you home. Use the same emote here within 15 minutes to go back.", tell.Text);
+        Check.Equal("Taking you home. Use the same emote here to go back.", tell.Text);
+        var limited = Thumbs(Died(), 1, 2, On(x => x.WayBackFor = Min(15))).Single(a => a.Kind == RecallActionKind.Tell);
+        Check.Equal("Taking you home. Use the same emote here within 15 minutes to go back.", limited.Text);
+        Check.Equal("Taking you home. Use the same emote here within 1 minute to go back.", Recall.HomeTell(Min(1)));
+        Check.Equal("Taking you home. Use the same emote here within 3 hours to go back.", Recall.HomeTell(Min(180)));
+        Check.Equal("Taking you home. Use the same emote here within 7 days to go back.", Recall.HomeTell(Min(10080)));
     }),
 
     ("thumbs up at home after a trip home goes back to where they set off from", () =>
@@ -436,12 +441,132 @@ return Check.Run(
         Check.Equal(31f, TeleportIn(ThumbsAt(r2, 3, new Vec3(10, 30, -20), 4)).To.X);
     }),
 
-    ("a way back lasts 15 minutes from arriving home", () =>
+    ("with a limit set, a way back lasts that long from arriving home", () =>
     {
+        var fifteen = On(x => x.WayBackFor = Min(15));
         var r = WentHome(1, 2);                                              // home at 2.02
-        Check.Equal(900f, TeleportIn(ThumbsAt(r, 2, home, 2.02 + 14.99)).To.X);
+        Check.Equal(900f, TeleportIn(ThumbsAt(r, 2, home, 2.02 + 14.99, fifteen)).To.X);
         var stale = WentHome(1, 2);
-        NotBack(ThumbsAt(stale, 2, home, 2.02 + 15.01));
+        NotBack(ThumbsAt(stale, 2, home, 2.02 + 15.01, fifteen));
+    }),
+
+    ("with no limit (the default), a way back lasts until it is used", () =>
+    {
+        var r = WentHome(1, 2);
+        Check.Equal(900f, TeleportIn(ThumbsAt(r, 2, home, 60 * 24 * 30)).To.X);   // a month later
+        Arrive(r, 2, far.Up(Recall.LandAbove), 60 * 24 * 30 + 0.02);
+        // Used: the next one from home ground is home... from far away, it is a trip home.
+        Check.That(TeleportIn(Thumbs(r, 3, 60 * 24 * 30 + 1)).Text.Contains("home to"), "home again");
+    }),
+
+    ("a logout and login keep the way back", () =>
+    {
+        var r = WentHome(1, 2);
+        Tick(r, Snap(body: "b3", pos: home), 5);                             // back in: a new body, not a death
+        Check.Equal(900f, TeleportIn(ThumbsAt(r, 1, home, 6, body: "b3")).To.X);
+    }),
+
+    ("a restart keeps the way back: saved, then restored before the player is seen again", () =>
+    {
+        var r = WentHome(1, 2);
+        Check.That(r.WayBacksChanged, "armed: due to be saved");
+        var kept = r.WayBacks();
+        r.Saved();
+        Check.That(!r.WayBacksChanged, "saved");
+        Check.Equal(1, kept.Count);
+        Check.Equal(900f, kept[0].To.X);
+        Check.Equal(home.Up(Recall.LandAbove).Y, kept[0].Landed.Y);
+
+        // The server comes back: a new Recall, its clock starting from zero again.
+        var after = new Recall(new DateTime(2026, 1, 3, 0, 0, 0, DateTimeKind.Utc));
+        after.Restore(kept);
+        Check.That(!after.WayBacksChanged, "restoring is not a change");
+        // First sight: baselines only. An emote their game was already showing is
+        // not a new one, restored way back or not.
+        Check.That(!Tick(after, Snap(body: "b9", emoteId: 7, emote: "thumbsup", pos: home), 0).Any(), "nothing on first sight");
+        Check.Equal(900f, TeleportIn(ThumbsAt(after, 8, home, 1, body: "b9")).To.X);
+    }),
+
+    ("a limit counts wall time across a restart", () =>
+    {
+        var epoch = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var r = WentHome(1, 2);                                              // armed at epoch + 2.02 min
+        var kept = r.WayBacks();
+        Check.Equal(epoch + Min(2.02), kept[0].ArmedUtc);
+        var fifteen = On(x => x.WayBackFor = Min(15));
+        // Back up 10 minutes after it was armed: still fresh.
+        var soon = new Recall(epoch + Min(12.02));
+        soon.Restore(kept);
+        Tick(soon, Snap(body: "b9", pos: home), 0, fifteen);
+        Check.Equal(900f, TeleportIn(ThumbsAt(soon, 1, home, 4.9, fifteen, body: "b9")).To.X);
+        // Back up 20 minutes after: gone, and the file is due for it.
+        var late = new Recall(epoch + Min(22.02));
+        late.Restore(kept);
+        Tick(late, Snap(body: "b9", pos: home), 0, fifteen);
+        // Not back (the new server does not know where home is yet, which is its own answer).
+        Check.That(!ThumbsAt(late, 1, home, 0.1, fifteen, body: "b9").Any(x => x.Kind == RecallActionKind.Teleport && x.To.X == 900f), "not back");
+        Check.That(late.WayBacksChanged, "cleared: due to be saved");
+        Check.Equal(0, late.WayBacks().Count);
+    }),
+
+    ("a death, a tombstone trip and using it each clear it, and each is due to be saved", () =>
+    {
+        var r = WentHome(1, 2);
+        r.Saved();
+        Tick(r, Snap(body: "b2", dead: true, pos: home), 3);
+        Check.That(r.WayBacksChanged && r.WayBacks().Count == 0, "death");
+
+        var t = WentHome(1, 2);
+        t.Saved();
+        TeleportIn(Cry(t, 2, 3));
+        Arrive(t, 2, bag.Up(Recall.LandAbove), 3.02);
+        Check.That(t.WayBacksChanged && t.WayBacks().Count == 0, "tombstone");
+
+        var u = WentHome(1, 2);
+        u.Saved();
+        TeleportIn(ThumbsAt(u, 2, home, 3));
+        Check.That(!u.WayBacksChanged, "not until they arrive");
+        Arrive(u, 2, far.Up(Recall.LandAbove), 3.02);
+        Check.That(u.WayBacksChanged && u.WayBacks().Count == 0, "used");
+    }),
+
+    ("the file: this world's ways back round-trip exactly; other worlds and comments are kept", () =>
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dr-wb-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var f = new WayBackFile(root);
+            Check.Equal(0, f.Load(5).Count);
+            var armed = new DateTime(2026, 9, 26, 1, 2, 3, DateTimeKind.Utc).AddTicks(4567);
+            var a = new WayBack(42, new Vec3(-422.123456f, 31.5f, -1857.9f), new Vec3(0.1f, 30.5f, -0.2f), armed);
+            f.Save(5, new[] { a });
+            f.Save(6, new[] { new WayBack(7, new Vec3(1, 2, 3), new Vec3(4, 5, 6), armed) });
+            var back = f.Load(5).Single();
+            Check.Equal(42L, back.PlayerId);
+            Check.Equal(-422.123456f, back.To.X);
+            Check.Equal(-1857.9f, back.To.Z);
+            Check.Equal(0.1f, back.Landed.X);
+            Check.Equal(armed, back.ArmedUtc);
+            Check.Equal(7L, f.Load(6).Single().PlayerId);
+            // This world's are replaced whole: an empty list clears them, the other world stays.
+            f.Save(5, Array.Empty<WayBack>());
+            Check.Equal(0, f.Load(5).Count);
+            Check.Equal(1, f.Load(6).Count);
+            Check.That(System.IO.File.ReadAllText(f.Location).StartsWith("// maiServer DeathRecall"), "header");
+            Check.That(!System.IO.File.Exists(f.Location + ".tmp"), "no leftover");
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(root)) System.IO.Directory.Delete(root, true);
+        }
+    }),
+
+    ("the file: a line that does not read is skipped, never fatal", () =>
+    {
+        foreach (var bad in new[] { "", "// note", "5 42 1 2 3 4 5 6", "5 42 1 2 3 4 5 6 7 8", "5 0 1 2 3 4 5 6 7", "5 42 x 2 3 4 5 6 7",
+                     "5 42 NaN 2 3 4 5 6 7", "5 42 1 2 3 4 5 Infinity 7", "5 42 1 2 3 4 5 6 -7", "5 42 1 2 3 4 5 6 99999999999999999999" })
+            Check.That(!WayBackFile.Parse(bad, out _, out _), bad);
+        Check.That(WayBackFile.Parse("-5 42 1 2 3 4 5 6 7", out var world, out var w) && world == -5 && w!.PlayerId == 42, "a negative world uid is a uid");
     }),
 
     ("a trip to a tombstone replaces the way back: that is where they are now", () =>

@@ -24,6 +24,7 @@ the server is running.
 | TriggerEmote | Cry | The emote that goes back to your newest tombstone. Off: no tombstone trips. |
 | HomeEmote | ThumbsUp | The emote that goes home, and back again from home. Off: no trips home. |
 | HomeRange | 100 | How far your home ground reaches, in metres (25 to 1000). |
+| WayBackMinutes | 0 | How long the way back lasts after a trip home, in minutes (up to 10080, a week). 0: until it is used, across logouts and restarts. |
 | OncePerDeath | false | On: one trip back per tombstone. Off: as many as you like while it is there. |
 | FollowPortalRules | true | Blocked when the world switches portals off (NoPortals), and during a boss fight when it blocks portals then (NoBossPortals). |
 
@@ -50,14 +51,18 @@ the server is running.
   a bed you already own is invisible to the server until your next death.
   Some of this is remembered only until the server restarts.
 - **The way back.** Going home remembers where you set off from, even from
-  the other end of your own base, for 15 minutes. Use the home emote anywhere
+  the other end of your own base, until you use it (or for WayBackMinutes, if
+  set), across logouts and server restarts. Use the home emote anywhere
   within HomeRange of where it put you, so anywhere on a large fort, and
   nearer home than that spot, and it takes you back there. It is used once:
   from there, the emote takes you home again, so it toggles. Standing at (or
   near) the spot itself, the emote means home. A death, or a trip to a
   tombstone, replaces it, since you have left that place behind. A trip your
   game refused leaves no way back, and standing at your spawn point with
-  nowhere to go back to, the emote says you are already home.
+  nowhere to go back to, the emote says you are already home. It is kept in
+  `BepInEx/maiServer/deathrecall-waysback.txt`, per world. It takes you to
+  exactly where you stood: if that floor has since been taken down, you land
+  where it was and fall.
 - **Thumbs up is a common emote.** Once this is on, it takes players home.
   Tell your players, or pick a different HomeEmote.
 - A trip only counts once the player arrives. The game refuses a teleport for

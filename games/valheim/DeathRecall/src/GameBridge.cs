@@ -74,6 +74,8 @@ namespace MaiServer.Valheim.DeathRecall
                 throw new MissingFieldException("ZNetPeer.m_characterID not found in this game build");
             if (typeof(ZDO).GetMethod("GetRotation", Type.EmptyTypes) == null)
                 throw new MissingMethodException("ZDO.GetRotation() not found in this game build");
+            if (typeof(ZNet).GetMethod("GetWorldUID", Type.EmptyTypes) == null)
+                throw new MissingMethodException("ZNet.GetWorldUID() not found in this game build");
 
             // The two RPCs are handled on the player's own game, which would drop a
             // call with the wrong arguments without a word. Check both handlers here,
@@ -96,6 +98,9 @@ namespace MaiServer.Valheim.DeathRecall
 
         /// <summary>The loaded world, to notice a player host switching worlds.</summary>
         public static object? CurrentWorld => ZNet.World;
+
+        /// <summary>The loaded world's id, which its save keeps: what the ways back are filed under.</summary>
+        public static long WorldUid => ZNet.instance.GetWorldUID();
 
         /// <summary>The emote names this game build has, lower-cased.</summary>
         public static HashSet<string> EmoteNames()

@@ -1,6 +1,6 @@
 {
   "name": "DeathRecall",
-  "version_number": "0.3.1",
+  "version_number": "0.4.0",
   "website_url": "https://maiserver.com",
   "description": "Emote to travel: cry to go back to your tombstone and your things, thumbs up to go home to your bed. Server only, players install nothing.",
   "dependencies": [

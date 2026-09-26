@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../src/Recall.cs" Link="src/Recall.cs" />
+    <Compile Include="../src/WayBackFile.cs" Link="src/WayBackFile.cs" />
   </ItemGroup>
 </Project>

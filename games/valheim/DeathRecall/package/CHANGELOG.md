@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- The way back lasts until it is used, across logouts and server restarts
+  (kept in `BepInEx/maiServer/deathrecall-waysback.txt`, per world). A death,
+  a trip to a tombstone, or a newer trip home still replaces it.
+- WayBackMinutes (default 0, until used) sets a limit if you want one; the
+  trip home then says how long it lasts.
+
 ## 0.3.1
 
 - The way back works from anywhere, not only from outside your home ground:

@@ -30,7 +30,7 @@ namespace MaiServer.Valheim.DeathRecall
     {
         public const string Guid = "com.maiserver.valheim.deathrecall";
         public const string DisplayName = "maiServer DeathRecall";
-        public const string Version = "0.3.1";
+        public const string Version = "0.4.0";
 
         private const string ModName = "DeathRecall";
         // The public repo does not exist yet (docs/maiserver-mods.md, phase 0).
@@ -45,9 +45,13 @@ namespace MaiServer.Valheim.DeathRecall
         private ModLog _log = null!;
         private Guard _guard = null!;
         private LiveConfig? _live;
-        private Recall _recall = new();
-        private object? _world;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private Recall _recall = null!;
+        private object? _world;
+        private WayBackFile _waysBack = null!;
+        private long _worldUid;
+        private float _nextSave;
+        private bool _saveWarned;
         private float _nextWatch;
 
         private ConfigEntry<bool> _enabled = null!;
@@ -58,6 +62,7 @@ namespace MaiServer.Valheim.DeathRecall
         private ConfigEntry<bool> _oncePerDeath = null!;
         private ConfigEntry<bool> _portalRules = null!;
         private ConfigEntry<int> _homeRange = null!;
+        private ConfigEntry<int> _wayBackMinutes = null!;
 
         private void Awake()
         {
@@ -70,6 +75,8 @@ namespace MaiServer.Valheim.DeathRecall
         private void Initialise()
         {
             GameBridge.Bind();
+            _recall = NewRecall();
+            _waysBack = new WayBackFile(Paths.BepInExRootPath);
 
             _enabled = Config.Bind("General", "Enabled", false,
                 "On: players can go back to their newest tombstone, and home to their spawn point, by emote. Off: nothing happens. " +
@@ -87,6 +94,11 @@ namespace MaiServer.Valheim.DeathRecall
                     "How far a player's home grounds reach, in metres, so that a large fort counts as home all over. " +
                     "The home emote within this of where their last trip home landed takes them back to where that trip set off from.",
                     new AcceptableValueRange<int>(25, 1000)));
+            _wayBackMinutes = Config.Bind("General", "WayBackMinutes", 0,
+                new ConfigDescription(
+                    "How long the way back lasts after a trip home, in minutes. 0: until it is used, or replaced by another trip home, " +
+                    "across logouts and server restarts. It always ends at a death or a trip to a tombstone.",
+                    new AcceptableValueRange<int>(0, 10080)));
             _portalRules = Config.Bind("General", "FollowPortalRules", true,
                 "On: both trips follow the world's portal rules. Blocked when portals are switched off (NoPortals), and during a boss fight when the world blocks portals then (NoBossPortals).");
 
@@ -118,7 +130,12 @@ namespace MaiServer.Valheim.DeathRecall
             (_trigger.Value != TriggerEmote.Off && _trigger.Value == _homeTrigger.Value ? " (same emote: tombstone wins)" : "") + ", " +
             $"{(_oncePerDeath.Value ? "one trip per tombstone" : "any number of trips")}, " +
             $"portal rules {(_portalRules.Value ? "followed" : "ignored")}, " +
-            $"home grounds {_homeRange.Value} m";
+            $"home grounds {_homeRange.Value} m, " +
+            $"way back {(_wayBackMinutes.Value == 0 ? "until used" : $"for {_wayBackMinutes.Value} min")}";
+
+        // The wall time at the steady clock's zero, so a way back's age means the
+        // same after a restart.
+        private Recall NewRecall() => new Recall(DateTime.UtcNow - _clock.Elapsed);
 
         private void Update()
         {
@@ -144,7 +161,7 @@ namespace MaiServer.Valheim.DeathRecall
             if (!ReferenceEquals(world, _world))
             {
                 _world = world;
-                _recall = new Recall();
+                _recall = NewRecall();
                 _worldReady = false;
             }
 
@@ -158,6 +175,7 @@ namespace MaiServer.Valheim.DeathRecall
                     if (!GameBridge.PrepareWorld()) return; // not loaded yet: next tick
                     _worldReady = true;
                     _log.Info($"world ready: {GameBridge.BedKinds} kinds of bed");
+                    RestoreWaysBack();
                 }
                 catch (Exception e)
                 {
@@ -177,6 +195,7 @@ namespace MaiServer.Valheim.DeathRecall
                 OncePerDeath = _oncePerDeath.Value,
                 HomeRange = _homeRange.Value,
                 BlockedBecause = _portalRules.Value ? GameBridge.PortalRuleBlocks() : null,
+                WayBackFor = _wayBackMinutes.Value > 0 ? TimeSpan.FromMinutes(_wayBackMinutes.Value) : (TimeSpan?)null,
             };
 
             var zdoOf = new Dictionary<long, ZDO>();
@@ -201,6 +220,47 @@ namespace MaiServer.Valheim.DeathRecall
                         GameBridge.Tell(zdo, action.Text);
                         break;
                 }
+            }
+            SaveWaysBack();
+        }
+
+        /// <summary>
+        /// The ways back kept from before a restart, for the world now loaded. A file
+        /// that cannot be read costs the ways back, never the mod.
+        /// </summary>
+        private void RestoreWaysBack()
+        {
+            try
+            {
+                _worldUid = GameBridge.WorldUid;
+                var kept = _waysBack.Load(_worldUid);
+                _recall.Restore(kept);
+                _log.Info($"ways back: {kept.Count} kept from before ({_waysBack.Location})");
+            }
+            catch (Exception e)
+            {
+                _log.Warn($"could not read the ways back kept from before, starting without them: {e.GetType().Name}: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Written when one is armed or cleared. A failed write is tried again every
+        /// 10 s, warned about once, and never costs the trips themselves.
+        /// </summary>
+        private void SaveWaysBack()
+        {
+            if (!_recall.WayBacksChanged || Time.unscaledTime < _nextSave) return;
+            try
+            {
+                _waysBack.Save(_worldUid, _recall.WayBacks());
+                _recall.Saved();
+                _saveWarned = false;
+            }
+            catch (Exception e)
+            {
+                _nextSave = Time.unscaledTime + 10f;
+                if (!_saveWarned) _log.Warn($"could not keep the ways back for after a restart, trying again: {e.GetType().Name}: {e.Message}");
+                _saveWarned = true;
             }
         }
 

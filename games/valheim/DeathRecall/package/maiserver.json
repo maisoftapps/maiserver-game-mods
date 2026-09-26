@@ -4,13 +4,14 @@
   "configFile": "com.maiserver.valheim.deathrecall.cfg",
   "serverOnly": true,
   "liveReload": true,
-  "testedBuilds": ["l-1.0.15"],
+  "testedBuilds": ["l-1.0.15", "l-1.0.16"],
   "settings": {
     "General:Enabled": { "label": "Emote to travel" },
     "General:TriggerEmote": { "label": "Emote to go back to your tombstone" },
     "General:HomeEmote": { "label": "Emote to go home" },
     "General:OncePerDeath": { "label": "Once per tombstone" },
     "General:HomeRange": { "label": "How far home reaches (m)" },
+    "General:WayBackMinutes": { "label": "Way back lasts (minutes, 0: until used)" },
     "General:FollowPortalRules": { "label": "Follow the world's portal rules" }
   }
 }
