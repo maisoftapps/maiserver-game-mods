@@ -62,17 +62,17 @@ namespace MaiServer.Valheim.Base
         public const int Version = 1;
         public const int MaxTargets = 4;
 
-        public static readonly Regex IdPattern = new Regex("^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
+        public static readonly Regex IdPattern = new Regex("^[A-Za-z0-9_-]{1,64}\\z", RegexOptions.CultureInvariant);
         // "Steam_7656…", "Xbox_…": one of the game's own platform names
         // (Splatform.PlatformUserID, l-1.0.16), one underscore, an id; the form
         // PlatformUserID.ToString() writes and the game's lists match. Nothing else
         // may reach the game's list files: the game would read "Foo_1" as a platform
         // of its own and match nobody, so a ban on it would do nothing.
-        private static readonly Regex TargetPattern = new Regex("^(Steam|Xbox|PlayStation|Nintendo|GameCenter)_[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant);
+        private static readonly Regex TargetPattern = new Regex("^(Steam|Xbox|PlayStation|Nintendo|GameCenter)_[A-Za-z0-9]{1,64}\\z", RegexOptions.CultureInvariant);
         // The PlayFab account a crossplay connection came in on (status.json's
         // networkId): the player's game cannot choose it, unlike its platform id.
-        private static readonly Regex NetworkIdPattern = new Regex("^playfab/[A-Za-z0-9]{1,64}$", RegexOptions.CultureInvariant);
-        private static readonly Regex PeerPattern = new Regex("^-?[0-9]{1,19}$", RegexOptions.CultureInvariant);
+        private static readonly Regex NetworkIdPattern = new Regex("^playfab/[A-Za-z0-9]{1,64}\\z", RegexOptions.CultureInvariant);
+        private static readonly Regex PeerPattern = new Regex("^-?[0-9]{1,19}\\z", RegexOptions.CultureInvariant);
         private static readonly string[] Keys = { "v", "id", "action", "peer", "expect", "expires" };
 
         /// <exception cref="FormatException">Anything not exactly as described above; the message says what.</exception>

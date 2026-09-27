@@ -44,13 +44,13 @@ var rosterTests = new (string Name, Action Body)[] {
         Check.Equal(false, p.GetProperty("admin").GetBoolean());
         Check.Equal(false, p.GetProperty("trusted").GetBoolean());
         Check.Equal(false, f.GetProperty("trust").GetBoolean());
-        Check.Equal("", f.GetProperty("session").GetString());
-        Check.Equal("", f.GetProperty("joinCode").GetString());
+        // Not known to this mod (not read yet, or not readable on this build): left out.
+        Check.That(!f.TryGetProperty("session", out _) && !f.TryGetProperty("joinCode", out _), "no session fields");
     }),
 
     ("the join code is written while the session is active, and a new one at once", () =>
     {
-        var r = new Roster(S(60)) { Session = "active", JoinCode = "931604" };
+        var r = new Roster(S(60)) { SessionKnown = true, Session = "active", JoinCode = "931604" };
         var f = Parse(r.Update(new[] { yorik }, S(0), t0));
         Check.Equal("active", f.GetProperty("session").GetString());
         Check.Equal("931604", f.GetProperty("joinCode").GetString());
@@ -64,7 +64,11 @@ var rosterTests = new (string Name, Action Body)[] {
         r.Session = "active";
         r.JoinCode = "552001";
         Check.Equal("552001", Parse(r.Update(new[] { yorik }, S(3), t0)).GetProperty("joinCode").GetString());
-        Check.Equal("", Parse(new Roster(S(60)) { Session = "active", JoinCode = "931604" }.Stopped(t0)).GetProperty("joinCode").GetString());
+        Check.Equal("", Parse(new Roster(S(60)) { SessionKnown = true, Session = "active", JoinCode = "931604" }.Stopped(t0)).GetProperty("joinCode").GetString());
+        // Becoming unreadable is a change too: the fields go.
+        r.Written();
+        r.SessionKnown = false;
+        Check.That(!Parse(r.Update(new[] { yorik }, S(4), t0)).TryGetProperty("joinCode", out _), "left out");
     }),
 
     ("only digits are ever written as a join code", () =>

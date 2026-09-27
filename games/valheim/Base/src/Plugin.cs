@@ -212,12 +212,14 @@ namespace MaiServer.Valheim.Base
                 var (session, code) = GameBridge.Session();
                 _roster.Session = session;
                 _roster.JoinCode = code;
+                _roster.SessionKnown = true;
                 _sessionWarned = false;
             }
             catch (Exception e)
             {
                 _roster.Session = "";
                 _roster.JoinCode = "";
+                _roster.SessionKnown = false;
                 if (!_sessionWarned) _log.Warn($"could not read the join code: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
                 _sessionWarned = true;
             }

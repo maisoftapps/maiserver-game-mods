@@ -111,6 +111,13 @@ namespace MaiServer.Valheim.Base
         public string Session { get; set; } = "";
 
         /// <summary>
+        /// This mod can read the session on this build. Off, "session" and
+        /// "joinCode" are left out of the file, so a host falls back to what it
+        /// did before rather than taking "" for "no session".
+        /// </summary>
+        public bool SessionKnown { get; set; }
+
+        /// <summary>
         /// The join code players can use now: only while the session is active,
         /// otherwise "". Digits, as the game makes them; anything else is not
         /// written. Written as "joinCode".
@@ -165,22 +172,28 @@ namespace MaiServer.Valheim.Base
 
             // Everything the file says except the time: a change to any of it is due at once.
             var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))
-                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests + "/" + TrustWorking + "/" + Session + "/" + JoinCode;
+                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests + "/" + TrustWorking + "/" + SessionKnown + "/" + Session + "/" + JoinCode;
             if (players == _lastPlayers && _lastWrite != null && now - _lastWrite.Value < WriteEvery) return null;
             _pendingPlayers = players;
             _pendingAt = now;
-            return Json.Obj(
+            var fields = new List<(string, string)>
+            {
                 ("v", Json.Num(FormatVersion)),
                 ("at", Json.Str(at)),
                 ("writeEverySeconds", Json.Num((long)WriteEvery.TotalSeconds)),
                 ("reporting", Json.Bool(true)),
                 ("requests", Json.Bool(TakingRequests)),
                 ("trust", Json.Bool(TrustWorking)),
-                ("session", Json.Str(Session)),
-                ("joinCode", Json.Str(JoinCode)),
-                ("count", Json.Num(_on.Count)),
-                ("unreadable", Json.Num(unreadable)),
-                ("players", Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))));
+            };
+            if (SessionKnown)
+            {
+                fields.Add(("session", Json.Str(Session)));
+                fields.Add(("joinCode", Json.Str(JoinCode)));
+            }
+            fields.Add(("count", Json.Num(_on.Count)));
+            fields.Add(("unreadable", Json.Num(unreadable)));
+            fields.Add(("players", Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))));
+            return Json.Obj(fields.ToArray());
         }
 
         /// <summary>The file when the mod stops reporting: switched off, or the server shutting down.</summary>
