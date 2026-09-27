@@ -44,6 +44,34 @@ var rosterTests = new (string Name, Action Body)[] {
         Check.Equal(false, p.GetProperty("admin").GetBoolean());
         Check.Equal(false, p.GetProperty("trusted").GetBoolean());
         Check.Equal(false, f.GetProperty("trust").GetBoolean());
+        Check.Equal("", f.GetProperty("session").GetString());
+        Check.Equal("", f.GetProperty("joinCode").GetString());
+    }),
+
+    ("the join code is written while the session is active, and a new one at once", () =>
+    {
+        var r = new Roster(S(60)) { Session = "active", JoinCode = "931604" };
+        var f = Parse(r.Update(new[] { yorik }, S(0), t0));
+        Check.Equal("active", f.GetProperty("session").GetString());
+        Check.Equal("931604", f.GetProperty("joinCode").GetString());
+        r.Written();
+        Check.Equal(null, r.Update(new[] { yorik }, S(1), t0));
+        // The game makes a new code when its first is taken.
+        r.Session = "regeneratejoincode";
+        r.JoinCode = "";
+        Check.Equal("", Parse(r.Update(new[] { yorik }, S(2), t0)).GetProperty("joinCode").GetString());
+        r.Written();
+        r.Session = "active";
+        r.JoinCode = "552001";
+        Check.Equal("552001", Parse(r.Update(new[] { yorik }, S(3), t0)).GetProperty("joinCode").GetString());
+        Check.Equal("", Parse(new Roster(S(60)) { Session = "active", JoinCode = "931604" }.Stopped(t0)).GetProperty("joinCode").GetString());
+    }),
+
+    ("only digits are ever written as a join code", () =>
+    {
+        foreach (var bad in new[] { "", "12", "12345678901", "93160a", "931604\n", " 931604", null })
+            Check.Equal("", new Roster(S(60)) { JoinCode = bad! }.JoinCode, bad ?? "null");
+        Check.Equal("000000", new Roster(S(60)) { JoinCode = "000000" }.JoinCode);
     }),
 
     ("trust working, and a trusted player, are written, and a change to either at once", () =>

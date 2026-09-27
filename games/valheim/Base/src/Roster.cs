@@ -107,6 +107,24 @@ namespace MaiServer.Valheim.Base
         /// </summary>
         public bool TrustWorking { get; set; }
 
+        /// <summary>The crossplay session: "active", "creating" and so on, or "" with none. Written as "session".</summary>
+        public string Session { get; set; } = "";
+
+        /// <summary>
+        /// The join code players can use now: only while the session is active,
+        /// otherwise "". Digits, as the game makes them; anything else is not
+        /// written. Written as "joinCode".
+        /// </summary>
+        public string JoinCode
+        {
+            get => _joinCode;
+            set => _joinCode = value != null && JoinCodePattern.IsMatch(value) ? value : "";
+        }
+
+        private string _joinCode = "";
+        private static readonly System.Text.RegularExpressions.Regex JoinCodePattern =
+            new System.Text.RegularExpressions.Regex("^[0-9]{4,10}\\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
         /// <summary>Forget everyone: after the mod was switched off, or the server went away.</summary>
         public void Reset()
         {
@@ -147,7 +165,7 @@ namespace MaiServer.Valheim.Base
 
             // Everything the file says except the time: a change to any of it is due at once.
             var players = Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))
-                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests + "/" + TrustWorking;
+                + "/" + unreadable + "/" + (long)WriteEvery.TotalSeconds + "/" + TakingRequests + "/" + TrustWorking + "/" + Session + "/" + JoinCode;
             if (players == _lastPlayers && _lastWrite != null && now - _lastWrite.Value < WriteEvery) return null;
             _pendingPlayers = players;
             _pendingAt = now;
@@ -158,6 +176,8 @@ namespace MaiServer.Valheim.Base
                 ("reporting", Json.Bool(true)),
                 ("requests", Json.Bool(TakingRequests)),
                 ("trust", Json.Bool(TrustWorking)),
+                ("session", Json.Str(Session)),
+                ("joinCode", Json.Str(JoinCode)),
                 ("count", Json.Num(_on.Count)),
                 ("unreadable", Json.Num(unreadable)),
                 ("players", Json.Arr(_on.OrderBy(kv => kv.Key).Select(kv => PlayerJson(kv.Value)))));
@@ -171,6 +191,8 @@ namespace MaiServer.Valheim.Base
             ("reporting", Json.Bool(false)),
             ("requests", Json.Bool(false)),
             ("trust", Json.Bool(false)),
+            ("session", Json.Str("")),
+            ("joinCode", Json.Str("")),
             ("count", Json.Num(0)),
             ("unreadable", Json.Num(0)),
             ("players", Json.Arr(Array.Empty<string>())));

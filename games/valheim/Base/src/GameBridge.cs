@@ -87,6 +87,48 @@ namespace MaiServer.Valheim.Base
             return f;
         }
 
+        private static FieldInfo? _lobby;
+        private static FieldInfo? _lobbyState;
+        private static PropertyInfo? _joinCode;
+
+        /// <summary>
+        /// The crossplay session, for the join code. Separate from Bind: a build
+        /// that moved it costs the join code only. The instance is read from its
+        /// field, never ZPlayFabMatchmaking.instance, whose getter creates one.
+        /// </summary>
+        public static void BindSession()
+        {
+            var t = typeof(ZPlayFabMatchmaking);
+            _lobby = t.GetField("m_instance", BindingFlags.Static | BindingFlags.NonPublic);
+            if (_lobby == null || _lobby.FieldType != t)
+                throw new MissingFieldException("ZPlayFabMatchmaking.m_instance not found in this game build");
+            _lobbyState = t.GetField("m_state", Private);
+            if (_lobbyState == null || !_lobbyState.FieldType.IsEnum)
+                throw new MissingFieldException("ZPlayFabMatchmaking.m_state not found in this game build");
+            if (Enum.GetNames(_lobbyState.FieldType).All(n => n != "Active"))
+                throw new MissingFieldException("ZPlayFabMatchmaking's session has no Active state in this game build");
+            _joinCode = t.GetProperty("JoinCode", BindingFlags.Static | BindingFlags.Public);
+            if (_joinCode == null || _joinCode.PropertyType != typeof(string))
+                throw new MissingMemberException("ZPlayFabMatchmaking.JoinCode not found in this game build");
+        }
+
+        /// <summary>
+        /// The crossplay session's state ("active", "creating", "regeneratejoincode";
+        /// "" with no session: crossplay off, or not registered yet) and its join
+        /// code, only while it is active: the code players can use right now. The
+        /// game makes a new code when its first is taken, so it is read fresh.
+        /// </summary>
+        public static (string Session, string JoinCode) Session()
+        {
+            if (_lobby == null) return ("", "");
+            var lobby = _lobby.GetValue(null);
+            if (lobby == null) return ("", "");
+            var state = _lobbyState!.GetValue(lobby)!.ToString();
+            if (state == "Uninitialized") return ("", "");
+            var code = state == "Active" ? _joinCode!.GetValue(null) as string ?? "" : "";
+            return (state.ToLowerInvariant(), code);
+        }
+
         /// <summary>The owner's requests, carried out through the game's own lists and kick.</summary>
         public static IServerActions Actions { get; } = new GameActions();
 

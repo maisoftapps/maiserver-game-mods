@@ -28,6 +28,8 @@ through files.
   "reporting": true,
   "requests": true,
   "trust": true,
+  "session": "active",
+  "joinCode": "931604",
   "count": 1,
   "unreadable": 0,
   "players": [
@@ -76,6 +78,12 @@ through files.
   not write it. Trust is asked for as a request, so a host offers it only
   while `requests` is true too. `trusted` says the account this player came in
   on is trusted: their next join skips the password.
+- `session` is the crossplay session's state as the game keeps it:
+  `active`, `creating`, `regeneratejoincode` (the first code was taken and a
+  new one is being made), or `""` with none (crossplay off, or not
+  registered yet). `joinCode` is the code players can join by right now:
+  set only while `session` is `active`, `""` otherwise. The game can replace
+  it mid-session; the file follows within a second.
 - Fields are only ever added; a change of meaning is a new `v`.
 
 ## Requests: kick, ban, admin

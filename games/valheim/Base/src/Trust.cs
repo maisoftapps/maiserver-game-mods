@@ -22,7 +22,7 @@ namespace MaiServer.Valheim.Base
     /// </summary>
     internal static class TrustKeys
     {
-        public static readonly Regex Pattern = new Regex("^(playfab/[A-Za-z0-9]{1,64}|Steam_[0-9]{1,20})$", RegexOptions.CultureInvariant);
+        public static readonly Regex Pattern = new Regex("^(playfab/[A-Za-z0-9]{1,64}|Steam_[0-9]{1,20})\\z", RegexOptions.CultureInvariant);
 
         public static bool IsKey(string? s) => s != null && Pattern.IsMatch(s);
     }

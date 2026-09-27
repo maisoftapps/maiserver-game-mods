@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- `status.json` gains `session` (the crossplay session's state, "" with none)
+  and `joinCode` (the code players can use now, only while the session is
+  active), read from the game rather than its console, where the line with
+  the code scrolls away and a player can print a forged one.
+
 ## 0.3.0
 
 - Trusted joins: a player your host trusts joins without the password, from

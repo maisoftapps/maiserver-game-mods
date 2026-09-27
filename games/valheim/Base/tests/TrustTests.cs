@@ -72,7 +72,7 @@ internal static class TrustTests
         {
             Check.That(TrustKeys.IsKey(Yorik), Yorik);
             Check.That(TrustKeys.IsKey("Steam_76561198073476969"), "a SteamID from a Steam connection");
-            foreach (var bad in new[] { "", "playfab/", "Xbox_123", "Steam_abc", "playfab/A\nSteam_1", "Steam_1 ", " playfab/A", "PlayStation_1", "playfab/A/B" })
+            foreach (var bad in new[] { "", "playfab/", "Xbox_123", "Steam_abc", "playfab/A\nSteam_1", "Steam_1 ", " playfab/A", "PlayStation_1", "playfab/A/B", "playfab/A\n", "Steam_1\n" })
                 Check.That(!TrustKeys.IsKey(bad), bad);
             Check.That(!TrustKeys.IsKey(null), "null");
         }),

@@ -34,7 +34,7 @@ namespace MaiServer.Valheim.Base
     {
         public const string Guid = "com.maiserver.valheim.base";
         public const string DisplayName = "maiServer Base";
-        public const string Version = "0.3.0";
+        public const string Version = "0.4.0";
 
         private const string ModName = "Base";
         private const string IssuesUrl = "https://maiserver.com";
@@ -55,6 +55,8 @@ namespace MaiServer.Valheim.Base
         private TrustGate? _gate;
         private bool _trustHooked;
         private bool _trustReadWarned;
+        private bool _sessionBound;
+        private bool _sessionWarned;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private float _nextLook;
         private bool _reporting;
@@ -100,6 +102,16 @@ namespace MaiServer.Valheim.Base
                 _log.Warn($"trusted joins off: this game build cannot be hooked: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
             }
             RefreshTrust();
+            // The join code is extra: a build that moved it costs only the code.
+            try
+            {
+                GameBridge.BindSession();
+                _sessionBound = true;
+            }
+            catch (Exception e)
+            {
+                _log.Warn($"join code off: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
+            }
 
             _live = new LiveConfig(Config, _log);
             _live.Reloaded += () =>
@@ -191,6 +203,26 @@ namespace MaiServer.Valheim.Base
             _gate!.On = !_guard.Disabled && _enabled.Value && _trustedJoins.Value;
         }
 
+        /// <summary>The session and join code, each look. A failure costs the code, never the list.</summary>
+        private void ReadSession()
+        {
+            if (!_sessionBound) return;
+            try
+            {
+                var (session, code) = GameBridge.Session();
+                _roster.Session = session;
+                _roster.JoinCode = code;
+                _sessionWarned = false;
+            }
+            catch (Exception e)
+            {
+                _roster.Session = "";
+                _roster.JoinCode = "";
+                if (!_sessionWarned) _log.Warn($"could not read the join code: {e.GetType().Name}: {RequestBox.OneLine(e.Message)}");
+                _sessionWarned = true;
+            }
+        }
+
         private void OnDestroy()
         {
             // Nothing left to keep the list or the password in step: nobody skips it.
@@ -248,6 +280,7 @@ namespace MaiServer.Valheim.Base
             // Whether trusted players skip the password now, requests or not: a
             // host offers Trust only when requests are taken too.
             _roster.TrustWorking = _gate is { On: true };
+            ReadSession();
             var contents = _roster.Update(players, _clock.Elapsed, DateTime.UtcNow, failures);
             if (contents == null) return;
             _file.Write(contents);
