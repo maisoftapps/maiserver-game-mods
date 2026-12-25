@@ -37,8 +37,8 @@ LD_PRELOAD=./worldrules.so MAISERVER_DW_RULES_FILE=WorldRules.ini \
 
 **Changes apply while the server runs.** Save the file and the world has the new rules
 within about 3 seconds. Take a rule out, or remove the file, and it is back to normal.
-The number is 0 to 1000000, in plain digits; `#` starts a comment, and the file may be
-up to 16 KB. A file that cannot be read changes nothing, and the log says so.
+The number is 0 to 1000000, in plain digits; `#` starts a comment, and the file must be
+under 16 KB. A file that cannot be read changes nothing, and the log says so.
 
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
 Those are read at the start only, and the file wins.
@@ -70,7 +70,9 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 December 2026.
 
-- 0.2.0: rules changed, added and removed while the server ran, and bad lines.
+- 0.2.0: rules changed, added and removed while the server ran, bad lines, and files that
+  were too long, unreadable or half written. Not yet seen: a live change by a player
+  who was already online.
 - 0.1.1: a player online saw the 10 times limit; an existing world; a symbol file from
   another build.
 - 0.1.0: a new world, a missing symbol file, and removal.
