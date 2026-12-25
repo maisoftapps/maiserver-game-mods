@@ -45,7 +45,7 @@ Those are read at the start only, and the file wins.
 
 | Rule | What it does |
 |---|---|
-| `Difficulty.Player.InventoryCarryCapacityScale` | Carry limit, times this number. 10 is ten times as much; 1000 is as good as no limit. In the game's code, 0 means nobody is ever overloaded. |
+| `Difficulty.Player.InventoryCarryCapacityScale` | Carry limit, times this number. 10 is ten times as much. 0 is no limit at all, and the game then shows no limit. |
 | `Difficulty.Player.KeepInventoryOnDeath` | 1 keeps your items when you die. |
 
 The other names it accepts are listed at the top of `src/worldrules.c`. Only these two
@@ -54,7 +54,7 @@ have been tried.
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.2.0 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.2.1 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -70,9 +70,10 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 December 2026.
 
+- 0.2.1: the start, and a rule written with spaces.
 - 0.2.0: rules changed, added and removed while the server ran, bad lines, and files that
-  were too long, unreadable or half written. Not yet seen: a live change by a player
-  who was already online.
+  were too long, unreadable or half written. A player who was on got each change, and no
+  limit at 0; their screen caught up when their load changed, which 0.2.1 does for them.
 - 0.1.1: a player online saw the 10 times limit; an existing world; a symbol file from
   another build.
 - 0.1.0: a new world, a missing symbol file, and removal.

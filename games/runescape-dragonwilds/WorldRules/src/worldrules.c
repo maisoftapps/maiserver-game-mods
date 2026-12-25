@@ -29,6 +29,10 @@
  * the game's copy function again: that empties the list and refills it. If a game
  * update moves any of this, only the live part is off: rules apply at the next start.
  *
+ * A player's screen shows the carry limit as it was when their load last changed. So
+ * after a change we add 0.01 to each player's recorded load and take it off again a
+ * second later: their game redraws both times. See `redraw`.
+ *
  * Finding code through the symbol file, and refusing on any mismatch, follows
  * dragonwilds-netspeed by jordanarldt (MIT). See THIRD_PARTY.md.
  *
@@ -50,7 +54,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.2.0"
+#define VERSION "0.2.1"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -131,8 +135,8 @@ static int n_rules;
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
-/* The last three are for changing rules live only. */
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, N_FUNCS };
+/* From F_PROPS on they are for changing rules live only; the last three, for the players' screens. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, N_FUNCS };
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
@@ -141,20 +145,28 @@ static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty, TSizedDefaultAllocator<32> >&) const",
     "FEngineLoop::Tick()",
     "UEngine::TickDeferredCommands()",
+    "UPlayerEncumbranceComponent::BeginPlay()",
+    "UActorComponent::BeginPlay()",
+    "UPlayerEncumbranceComponent::SetCurrentCarryWeight(float)",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
 /* The start of a UObject. All but the flags stay the same for its whole life. */
 struct object { void *vtable; uint32_t flags, index; void *class_, *name, *outer; };
 #define DYING 0x40018000u /* garbage, or its destruction has begun */
-static char *current;        /* the component of the world that is running */
-static struct object current_is;
+struct held { char *at; struct object is; }; /* an object we remember, and how to know it again */
+static struct held current;                   /* the component of the world that is running */
+
+static void hold(struct held *h, char *at)
+{
+    h->at = at;
+    memcpy(&h->is, at, sizeof h->is);
+}
 
 /* Runs in place of UpdateDifficultySubsystem(), on the game thread, server only. */
 static void apply(char *component)
 {
-    current = component;
-    memcpy(&current_is, component, sizeof current_is);
+    hold(&current, component);
     struct list *l = (struct list *)(component + LIST_AT);
     void *(*re)(void *, unsigned long, unsigned) = (void *)found[F_REALLOC].at;
     void (*fname)(uint32_t *, const uint16_t *, int) = (void *)found[F_FNAME].at;
@@ -211,8 +223,10 @@ static void read_rules(const char *s)
         size_t len = strcspn(s, ";#\r\n"), name = strcspn(s, "=;#\r\n");
         const char *next = s + len;
         while (len && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
-        size_t vl = name < len ? len - name - 1 : 0;
-        const char *v = s + name + 1;
+        const char *v = s + name + 1, *stop = s + len;
+        while (v < stop && (*v == ' ' || *v == '\t')) v++;
+        size_t vl = v < stop ? (size_t)(stop - v) : 0;
+        while (name && (s[name - 1] == ' ' || s[name - 1] == '\t')) name--;
         char num[16], *end = num;
         float f = 0;
         int k = N_KNOWN;
@@ -292,18 +306,56 @@ static void use_rules(void)
     read_rules(text);
 }
 
-/* Is the component still the one we saw? Read through the kernel, which answers
- * "no" where reading freed memory ourselves would stop the server. */
-static int alive(void)
+/* Is it still the object we saw? Read through the kernel, which answers "no" where
+ * reading freed memory ourselves would stop the server. */
+static int alive(const struct held *h)
 {
     struct object now;
-    struct iovec to = { &now, sizeof now }, from = { current, sizeof now };
-    return current && process_vm_readv(getpid(), &to, 1, &from, 1, 0) == (ssize_t)sizeof now && !(now.flags & DYING) &&
-           now.vtable == current_is.vtable && now.index == current_is.index && now.class_ == current_is.class_ &&
-           now.name == current_is.name && now.outer == current_is.outer;
+    struct iovec to = { &now, sizeof now }, from = { h->at, sizeof now };
+    return h->at && process_vm_readv(getpid(), &to, 1, &from, 1, 0) == (ssize_t)sizeof now && !(now.flags & DYING) &&
+           now.vtable == h->is.vtable && now.index == h->is.index && now.class_ == h->is.class_ &&
+           now.name == h->is.name && now.outer == h->is.outer;
+}
+
+#define LOAD_AT 0xf8 /* a player's load inside the component; checked against the code before use */
+#define NUDGE 0.01f
+static struct { struct held who; float was; } player[64];
+#define N_PLAYERS (int)(sizeof player / sizeof *player)
+
+/* Runs in place of UActorComponent::BeginPlay() when a player's encumbrance component starts. */
+static void player_begins(char *component)
+{
+    int k = -1;
+    for (int i = 0; i < N_PLAYERS && k < 0; i++)
+        if (player[i].who.at == component || !alive(&player[i].who)) k = i;
+    if (k >= 0) {
+        hold(&player[k].who, component);
+        player[k].was = -1;
+    }
+    ((void (*)(char *))found[F_BASE_BEGIN].at)(component);
+}
+
+/* Makes every player's game draw its carry limit again: once with the load a touch
+ * higher, then with the real one, unless the game has changed it in between. */
+static void redraw(int back)
+{
+    void (*weigh)(char *, float) = (void *)found[F_WEIGH].at;
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (!alive(&player[i].who)) continue;
+        float load;
+        memcpy(&load, player[i].who.at + LOAD_AT, sizeof load);
+        if (back) {
+            if (player[i].was >= 0 && load == player[i].was + NUDGE) weigh(player[i].who.at, player[i].was);
+            player[i].was = -1;
+        } else if (load >= 0 && load < 1e5f) { /* above that 0.01 is lost in the rounding */
+            player[i].was = load;
+            weigh(player[i].who.at, load + NUDGE);
+        }
+    }
 }
 
 static struct stamp seen;
+static int can_redraw;
 static int changed; /* the file has news, or could not be read yet */
 
 /* Runs in place of UEngine::TickDeferredCommands(), once a frame on the game thread. */
@@ -311,12 +363,14 @@ static void tick(void *engine)
 {
     static int64_t next;
     static const char *told;
+    static int redraws; /* 3: a rule just changed, 2: nudge, 1: put back. The rule gets a second's start */
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
     int64_t ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
     if (ms >= next) {
         struct stamp now = stamp();
         next = ms + 1000;
+        if (redraws && --redraws) redraw(redraws == 1);
         if (!same(now, seen)) {
             seen = now;
             changed = 1; /* read it once it has been still for a second: it may be half written */
@@ -334,9 +388,13 @@ static void tick(void *engine)
                 told = 0;
                 use_rules();
                 for (int i = 0; i < N_KNOWN; i++) differs |= asked[i] != had_asked[i] || (asked[i] && value[i] != had[i]);
-                if (differs && alive()) {
+                if (differs && alive(&current)) {
                     SAY("the rules file changed\n");
-                    ((void (*)(char *))found[F_COPY].at)(current);
+                    ((void (*)(char *))found[F_COPY].at)(current.at);
+                    if (can_redraw) {
+                        if (redraws == 2) redraw(1); /* never lose the load to go back to */
+                        redraws = 3;
+                    }
                 } else if (differs) SAY("the rules file changed, for the next world that starts\n");
             }
         }
@@ -498,6 +556,15 @@ static const char *install_live(const struct image *im)
     if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) != (ssize_t)sizeof test) return "not allowed to check the game's memory";
     /* The sending first: on its own it changes nothing, as the list stays the same. */
     if (!poke(cond + 4, "", 1) || !point_at_stub(call, 1)) return "not allowed to change code";
+
+    /* The players' screens: movss xmm1,[rdi+0xf8]; ucomiss xmm1,xmm0 opens SetCurrentCarryWeight. */
+    static const unsigned char weigh[] = { 0xf3, 0x0f, 0x10, 0x8f, LOAD_AT, 0, 0, 0, 0x0f, 0x2e, 0xc8 };
+    unsigned char *begin = 0;
+    if (in_code(F_BEGIN, im, 8192) && in_code(F_BASE_BEGIN, im, 65536) && in_code(F_WEIGH, im, 1024) &&
+        found[F_WEIGH].end - found[F_WEIGH].at > sizeof weigh && !memcmp((void *)found[F_WEIGH].at, weigh, sizeof weigh))
+        begin = only_call(F_BEGIN, F_BASE_BEGIN);
+    can_redraw = begin && point_at_stub(begin, 2);
+    if (!can_redraw) SAY("note: a changed carry limit shows on a player's screen once their load changes\n");
     return 0;
 }
 
@@ -543,6 +610,7 @@ static const char *install(const char *sym)
     if (far != (int32_t)far) { munmap(stubs, 4096); return "no memory near the game's code"; }
     write_stub(0, (uintptr_t)apply);
     write_stub(1, (uintptr_t)tick);
+    write_stub(2, (uintptr_t)player_begins);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     not_live = *file ? install_live(&im) : "no rules file was named";
