@@ -74,6 +74,14 @@ BepInEx GUID `com.maiserver.<game>.<mod>`, so the config file is
 ends by saying who made it. No ads, no telemetry, no network calls, open
 source.
 
+## Mods for games without a loader
+
+A game with no mod loader (Dragonwilds' Linux server) gets a small library loaded
+with `LD_PRELOAD`. Sections 1, 2, 3, 6 and the honesty rules of 8 hold as they
+are: it checks everything it relies on before it changes anything, and steps
+aside with a `disabled:` line. It takes its settings from the environment, so a
+change needs a restart, and its README says so.
+
 ## The optional sidecar: `maiserver.json`
 
 Shipped in the package beside Thunderstore's `manifest.json`. Mod managers
