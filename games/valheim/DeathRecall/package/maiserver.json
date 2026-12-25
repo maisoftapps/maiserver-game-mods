@@ -4,7 +4,7 @@
   "configFile": "com.maiserver.valheim.deathrecall.cfg",
   "serverOnly": true,
   "liveReload": true,
-  "testedBuilds": ["l-1.0.15", "l-1.0.16"],
+  "testedBuilds": ["l-1.0.15", "l-1.0.16", "l-1.0.32"],
   "settings": {
     "General:Enabled": { "label": "Emote to travel" },
     "General:TriggerEmote": { "label": "Emote to go back to your tombstone" },

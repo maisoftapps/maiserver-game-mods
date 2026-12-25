@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Tested on Valheim l-1.0.32. No change to what the mod does.
+- An untested game version now points to this project's issues page.
+
 ## 0.4.0
 
 - `status.json` gains `session` (the crossplay session's state, "" with none)

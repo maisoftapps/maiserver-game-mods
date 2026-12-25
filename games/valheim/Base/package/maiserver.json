@@ -6,7 +6,8 @@
   "liveReload": true,
   "testedBuilds": [
     "l-1.0.15",
-    "l-1.0.16"
+    "l-1.0.16",
+    "l-1.0.32"
   ],
   "settings": {
     "General:Enabled": {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Tested on Valheim l-1.0.32. No change to what the mod does.
+- An untested game version now points to this project's issues page.
+
 ## 0.1.2
 
 - Fixed: switching a setting off, or back to the world's own setting, threw

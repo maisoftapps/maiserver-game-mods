@@ -34,11 +34,11 @@ namespace MaiServer.Valheim.Base
     {
         public const string Guid = "com.maiserver.valheim.base";
         public const string DisplayName = "maiServer Base";
-        public const string Version = "0.4.0";
+        public const string Version = "0.4.1";
 
         private const string ModName = "Base";
-        private const string IssuesUrl = "https://maiserver.com";
-        private static readonly string[] TestedBuilds = { "l-1.0.15", "l-1.0.16" };
+        private const string IssuesUrl = "https://github.com/maisoftapps/maiserver-game-mods/issues";
+        private static readonly string[] TestedBuilds = { "l-1.0.15", "l-1.0.16", "l-1.0.32" };
         private static readonly TimeSpan LookEvery = TimeSpan.FromSeconds(1);
 
         private ModLog _log = null!;

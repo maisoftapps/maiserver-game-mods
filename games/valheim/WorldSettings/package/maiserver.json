@@ -4,7 +4,7 @@
   "configFile": "com.maiserver.valheim.worldsettings.cfg",
   "serverOnly": true,
   "liveReload": true,
-  "testedBuilds": ["l-1.0.15"],
+  "testedBuilds": ["l-1.0.15", "l-1.0.32"],
   "settings": {
     "Building:NoBuildCost": { "label": "Free building" },
     "Building:NoCraftCost": { "label": "Free crafting" },

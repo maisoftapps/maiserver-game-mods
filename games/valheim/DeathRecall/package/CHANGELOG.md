@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Tested on Valheim l-1.0.32. No change to what the mod does.
+- An untested game version now points to this project's issues page.
+
 ## 0.4.0
 
 - The way back lasts until it is used, across logouts and server restarts
