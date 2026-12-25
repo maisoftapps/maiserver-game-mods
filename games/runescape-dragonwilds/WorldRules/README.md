@@ -37,7 +37,7 @@ LD_PRELOAD=./worldrules.so MAISERVER_DW_RULES_FILE=WorldRules.ini \
 
 **Changes apply while the server runs.** Save the file and the world has the new rules
 within about 3 seconds. Take a rule out, or remove the file, and it is back to normal.
-`default` in place of the number does the same as leaving the rule out.
+`default` in place of the number leaves the rule to the world.
 The number is 0 to 1000000; `#` starts a comment, and the file must be
 under 16 KB. A file that cannot be read changes nothing, and the log says so.
 
