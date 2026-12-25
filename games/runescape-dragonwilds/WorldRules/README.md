@@ -37,7 +37,8 @@ LD_PRELOAD=./worldrules.so MAISERVER_DW_RULES_FILE=WorldRules.ini \
 
 **Changes apply while the server runs.** Save the file and the world has the new rules
 within about 3 seconds. Take a rule out, or remove the file, and it is back to normal.
-The number is 0 to 1000000, in plain digits; `#` starts a comment, and the file must be
+`default` in place of the number does the same as leaving the rule out.
+The number is 0 to 1000000; `#` starts a comment, and the file must be
 under 16 KB. A file that cannot be read changes nothing, and the log says so.
 
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
@@ -75,7 +76,7 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.3.0 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.3.1 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -91,6 +92,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 December 2026.
 
+- 0.3.1: `default`, and long numbers.
 - 0.3.0: 49 of the rules at once, highest and lowest values, changed while the server ran.
   No player was on, so what each one feels like in play is not confirmed.
 - 0.2.1: the start, and a rule written with spaces.

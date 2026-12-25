@@ -54,7 +54,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.3.0"
+#define VERSION "0.3.1"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -234,20 +234,21 @@ static void read_rules(const char *s)
         while (v < stop && (*v == ' ' || *v == '\t')) v++;
         size_t vl = v < stop ? (size_t)(stop - v) : 0;
         while (name && (s[name - 1] == ' ' || s[name - 1] == '\t')) name--;
-        char num[16], *end = num;
+        char num[32], *end = num;
         float f = 0;
         int k = N_KNOWN;
-        if (vl && vl < sizeof num && strspn(v, "0123456789.") >= vl) {
+        if (vl && vl < sizeof num && strspn(v, "0123456789.e-") >= vl) {
             memcpy(num, v, vl);
             num[vl] = 0;
             f = strtof(num, &end);
         }
-        if (end != num && !*end && f >= 0 && f <= 1e6f && !strncmp(s, "Difficulty.", 11))
+        int own = vl == 7 && !memcmp(v, "default", 7); /* leave this rule to the world */
+        if ((own || (end != num && !*end && f >= 0 && f <= 1e6f)) && !strncmp(s, "Difficulty.", 11))
             for (k = 0; k < N_KNOWN; k++)
                 if (strlen(known[k]) == name - 11 && !memcmp(known[k], s + 11, name - 11)) break;
         if (k < N_KNOWN) {
-            n_rules += !asked[k];
-            asked[k] = 1;
+            n_rules += !own - asked[k];
+            asked[k] = !own;
             value[k] = f; /* the last one wins */
         } else if (len) SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
         s = next;
