@@ -1,7 +1,7 @@
 /*
  * maiServer WorldRules for RuneScape: Dragonwilds (Linux dedicated server)
  *
- * The game has about 60 world rules of its own (carry weight, keeping items on
+ * The game has about 70 world rules of its own (carry weight, keeping items on
  * death, XP, stamina, ...), but offers them only when a world is made as
  * "Custom", which characters from Normal worlds cannot join. The game itself
  * reads the rules in every world. This library adds the owner's values to the
@@ -54,7 +54,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.2.1"
+#define VERSION "0.3.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -81,9 +81,16 @@ static const char *const known[] = {
     "AI.Garou.Damage",
     "AI.Garou.Health",
     "AI.Garou.Resistances",
+    "AI.Global",
     "AI.Goblin.Damage",
     "AI.Goblin.Health",
     "AI.Goblin.Resistances",
+    "AI.Kalphite.Damage",
+    "AI.Kalphite.Health",
+    "AI.Kalphite.Resistances",
+    "AI.Kothaar.Damage",
+    "AI.Kothaar.Health",
+    "AI.Kothaar.Resistances",
     "AI.MiniBoss.Damage",
     "AI.MiniBoss.Health",
     "AI.MiniBoss.Resistances",

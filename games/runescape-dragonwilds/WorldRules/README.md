@@ -3,7 +3,7 @@
 Set the game's own world rules on a **Linux dedicated server**, in a Normal
 world, with the characters you already have. Players install nothing.
 
-The game has about 60 rules (carry weight, keeping items on death, XP, stamina
+The game has about 70 rules (carry weight, keeping items on death, XP, stamina
 and more) but offers them only in worlds made as Custom, which characters from
 Normal worlds cannot join. WorldRules gives the server your values and leaves
 the world's difficulty as it is.
@@ -43,18 +43,39 @@ under 16 KB. A file that cannot be read changes nothing, and the log says so.
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
 Those are read at the start only, and the file wins.
 
-| Rule | What it does |
-|---|---|
-| `Difficulty.Player.InventoryCarryCapacityScale` | Carry limit, times this number. 10 is ten times as much. 0 is no limit at all, and the game then shows no limit. |
-| `Difficulty.Player.KeepInventoryOnDeath` | 1 keeps your items when you die. |
+The range is the game's own, from its Custom world menu. "Normal" is the value in a
+Normal world. All names start with `Difficulty.`.
 
-The other names it accepts are listed at the top of `src/worldrules.c`. Only these two
-have been tried.
+| Rule | Range | Normal | What it does |
+|---|---|---|---|
+| `Player.InventoryCarryCapacityScale` | 0 to 3 | 1 | Carry limit. 10 works too. 0 is no limit, and the game then shows none. |
+| `Player.KeepInventoryOnDeath` | 0 or 1 | 0 | 1 keeps everything you carry and wear when you die. |
+| `Player.MaxNumberOfGravestonesPerPlayer` | 0 to 20 | 10 | Gravestones each player can have at once. |
+| `Player.ResetLastCompletedXPLevelOnDeath` | 0 or 1 | 0 | 1 loses the XP since your last skill level when you die. |
+| `Player.HealthScale`, `Player.StaminaScale` | 0.5 to 3 | 1 | Read when a character loads. |
+| `Player.LifewardScale` | 1 to 3 | 1 | |
+| `Player.Invulnerable` | 0 or 1 | 0 | 1: players cannot be hurt. |
+| `Player.DamageScale`, `Player.ResistancesScale` | 0.5 to 3 | 1 | |
+| `Player.SpellCostScale`, `Player.SpellCooldownScale`, `Player.TeleportationCostScale` | 0 to 3 | 1 | |
+| `SurvivalCore.SustenanceDrainScale`, `.HydrationDrainScale`, `.EnduranceDrainScale` | 0 to 3 | 1 | 0 never drains. |
+| `SurvivalCore.HungerKills`, `SurvivalCore.ThirstKills` | 0 or 1 | 0 | |
+| `Progression.XPGainScale` | 0.5 to 3 | 1 | |
+| `Progression.CraftingCostScale`, `Progression.BuildingMaterialCostScale` | 0 to 3 | 1 | 0 is free. |
+| `Progression.ProcessingSpeedScale` | 0.5 to 3 | 1 | Higher is faster. |
+| `Progression.AllCraftingRecipesUnlocked`, `Progression.AllBuildingPiecesUnlocked` | 0 or 1 | 0 | |
+| `AI.<kind>.Health`, `.Damage`, `.Resistances` | 0.5 to 3 | 1 | Kinds: Beast, Boss, Construct, Critter, Garou, Goblin, Kalphite, Kothaar, MiniBoss, Skeleton, Undead, Zamorak. Health is read as an enemy appears. |
+| `AI.Global` | 0 to 2 | 1 | How much harder enemies get with more players. |
+| `WorldEvents.MajorWorldEventFrequencyScale`, `.MinorWorldEventFrequencyScale` | 0 to 3 | 1 | Partly read at the start: restart after going to or from 0. |
+
+Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
+and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game
+reads that one from the world itself. A Hard world has its own normal values (enemies 2,
+one gravestone, hunger and thirst kill).
 
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.2.1 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.3.0 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -70,6 +91,8 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 December 2026.
 
+- 0.3.0: 49 of the rules at once, highest and lowest values, changed while the server ran.
+  No player was on, so what each one feels like in play is not confirmed.
 - 0.2.1: the start, and a rule written with spaces.
 - 0.2.0: rules changed, added and removed while the server ran, bad lines, and files that
   were too long, unreadable or half written. A player who was on got each change, and no
