@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <Deterministic>true</Deterministic>
+    <!-- Without this the SDK stamps the current commit into the DLL, so the same source packs to different bytes. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- Source paths in the embedded PDB: repo-relative, so a build is the same
          byte for byte from any checkout and never carries a local path. -->
     <PathMap>$(MSBuildThisFileDirectory)=/maiserver-mods/</PathMap>

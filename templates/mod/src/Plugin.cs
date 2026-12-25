@@ -15,7 +15,7 @@ namespace MaiServer.__GameType__.__Mod__
         public const string Version = "0.1.0";
 
         private const string ModName = "__Mod__";
-        private const string IssuesUrl = "https://maiserver.com";
+        private const string IssuesUrl = "https://github.com/maisoftapps/maiserver-game-mods/issues";
         private static readonly string[] TestedBuilds = { };
 
         private ModLog _log = null!;

@@ -2,7 +2,9 @@
 
 ## 0.4.1
 
-- Tested on Valheim l-1.0.32. No change to what the mod does.
+- Tested on Valheim l-1.0.32: the player list file, requests and the game's
+  lists on a real server; kick and trusted joins only by comparing the game's
+  code, not yet with a player on. No change to what the mod does.
 - An untested game version now points to this project's issues page.
 
 ## 0.4.0
