@@ -12,6 +12,9 @@ the world's difficulty as it is.
 
 ## Build
 
+On the server's own system or container image (a library built on a newer Linux may
+stop the server from loading):
+
 ```
 gcc -O2 -fPIC -shared -Wall -Wextra -o worldrules.so src/worldrules.c
 ```
@@ -26,25 +29,29 @@ MAISERVER_DW_RULES='Difficulty.Player.InventoryCarryCapacityScale=10' \
 ./RSDragonwilds/Binaries/Linux/RSDragonwildsServer-Linux-Shipping -log
 ```
 
-Separate several rules with `;`. Changes apply at the next start.
+Separate several rules with `;`. Changes apply at the next start: the game reads its
+rules once, when the world starts. The number is 0 to 1000000, in plain digits.
 
 | Rule | What it does |
 |---|---|
 | `Difficulty.Player.InventoryCarryCapacityScale` | Carry limit, times this number. 10 is ten times as much; 1000 is as good as no limit. |
 | `Difficulty.Player.KeepInventoryOnDeath` | 1 keeps your items when you die. |
 
+The other names it accepts are listed at the top of `src/worldrules.c`. Only these two
+have been tried.
+
 The log says what happened:
 
 ```
-[maiServer.WorldRules] Difficulty.Player.InventoryCarryCapacityScale = 10
-[maiServer.WorldRules] ON: 1 of 1 rules set.
+[maiServer.WorldRules] ready 0.1.1 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 ```
 
 ## Safe to remove
 
 It writes nothing to the save or to disk. Start without it and the world has its
 normal rules again. If a game update changes something it relies on, it says
-`OFF` with the reason and the server runs as if it were not there.
+`disabled` with the reason and the server runs as if it were not there.
 
 ## Tested
 

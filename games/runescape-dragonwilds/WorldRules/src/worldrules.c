@@ -29,7 +29,6 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <link.h>
-#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +39,8 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define MAX_RULES 80
+#define VERSION "0.1.1"
+#define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
 struct entry { uint32_t name[2]; float value; };
@@ -48,8 +48,77 @@ struct entry { uint32_t name[2]; float value; };
 struct list { struct entry *data; int32_t num, max; };
 #define LIST_AT 0xc8 /* the list inside the component; checked against the code before use */
 
-static struct { char name[96]; float value; } rules[MAX_RULES];
+/* The rules this mod knows, as the game names them (after "Difficulty."). */
+static const char *const known[] = {
+    "AI.Beast.Damage",
+    "AI.Beast.Health",
+    "AI.Beast.Resistances",
+    "AI.Boss.Damage",
+    "AI.Boss.Health",
+    "AI.Boss.Resistances",
+    "AI.Construct.Damage",
+    "AI.Construct.Health",
+    "AI.Construct.Resistances",
+    "AI.Critter.Damage",
+    "AI.Critter.Health",
+    "AI.Critter.Resistances",
+    "AI.DisableAggressiveAI",
+    "AI.Garou.Damage",
+    "AI.Garou.Health",
+    "AI.Garou.Resistances",
+    "AI.Goblin.Damage",
+    "AI.Goblin.Health",
+    "AI.Goblin.Resistances",
+    "AI.MiniBoss.Damage",
+    "AI.MiniBoss.Health",
+    "AI.MiniBoss.Resistances",
+    "AI.Skeleton.Damage",
+    "AI.Skeleton.Health",
+    "AI.Skeleton.Resistances",
+    "AI.Undead.Damage",
+    "AI.Undead.Health",
+    "AI.Undead.Resistances",
+    "AI.Zamorak.Damage",
+    "AI.Zamorak.Health",
+    "AI.Zamorak.Resistances",
+    "Environment.FriendlyFire",
+    "Player.DamageScale",
+    "Player.HealthScale",
+    "Player.InventoryCarryCapacityScale",
+    "Player.Invulnerable",
+    "Player.KeepInventoryOnDeath",
+    "Player.LifewardScale",
+    "Player.MaxNumberOfGravestonesPerPlayer",
+    "Player.NoBuildingStability",
+    "Player.ResetLastCompletedXPLevelOnDeath",
+    "Player.ResistancesScale",
+    "Player.SpellCooldownScale",
+    "Player.SpellCostScale",
+    "Player.StaminaScale",
+    "Player.TeleportationCostScale",
+    "Progression.AllBuildingPiecesUnlocked",
+    "Progression.AllCraftingRecipesUnlocked",
+    "Progression.AllSkillsMaxed",
+    "Progression.BuildingMaterialCostScale",
+    "Progression.CraftingCostScale",
+    "Progression.ProcessingSpeedScale",
+    "Progression.XPGainScale",
+    "SurvivalCore.EnduranceDrainScale",
+    "SurvivalCore.HungerKills",
+    "SurvivalCore.HydrationDrainScale",
+    "SurvivalCore.SustenanceDrainScale",
+    "SurvivalCore.ThirstKills",
+    "WorldEvents.MajorWorldEventFrequencyScale",
+    "WorldEvents.MinorWorldEventFrequencyScale",
+};
+#define N_KNOWN (int)(sizeof known / sizeof *known)
+static float value[N_KNOWN];  /* what the owner asked for */
+static char asked[N_KNOWN];
 static int n_rules;
+
+/* Game builds it was tested on, told apart by the size of their symbol file. */
+static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
+static uint32_t build;
 
 enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_FUNCS };
 static const char *const func[N_FUNCS] = {
@@ -69,17 +138,20 @@ static void apply(char *component)
     int set = 0;
 
     if (l->num < 0 || l->max < l->num || l->max > 4096 || (l->max && !l->data)) {
-        SAY("OFF: the game's rule list is not as expected. Running normally.\n");
+        SAY("disabled: the game's rule list is not as expected\n");
         goto done;
     }
-    for (int i = 0; i < n_rules; i++) {
+    for (int i = 0; i < N_KNOWN; i++) {
+        if (!asked[i]) continue;
+        char name[96];
         uint16_t wide[96];
         uint32_t tag[2] = { 0, 0 };
         int k = 0, j;
-        do wide[k] = (unsigned char)rules[i].name[k]; while (rules[i].name[k++]);
+        snprintf(name, sizeof name, "Difficulty.%s", known[i]);
+        do wide[k] = (unsigned char)name[k]; while (name[k++]);
         fname(tag, wide, 0 /* FNAME_Find: never make a new name */);
         if (!tag[0]) {
-            SAY("skipped %s: this game version has no such rule.\n", rules[i].name);
+            SAY("skipped %s: this game build has no such rule\n", name);
             continue;
         }
         for (j = 0; j < l->num; j++)
@@ -88,7 +160,7 @@ static void apply(char *component)
             if (l->num == l->max) {
                 int32_t max = l->max + 16;
                 struct entry *d = re(l->data, (unsigned long)max * sizeof *d, 0);
-                if (!d) { SAY("skipped %s: out of memory.\n", rules[i].name); continue; }
+                if (!d) { SAY("skipped %s: out of memory\n", name); continue; }
                 l->data = d;
                 l->max = max;
             }
@@ -96,38 +168,38 @@ static void apply(char *component)
             l->data[j].name[1] = tag[1];
             l->num++;
         }
-        l->data[j].value = rules[i].value;
-        SAY("%s = %g\n", rules[i].name, (double)rules[i].value);
+        l->data[j].value = value[i];
+        SAY("applied: %s = %g\n", name, (double)value[i]);
         set++;
     }
-    SAY("ON: %d of %d rules set.\n", set, n_rules);
+    if (set < n_rules) SAY("%d of %d rules applied\n", set, n_rules);
 done:
     ((void (*)(char *))found[F_APPLY].at)(component);
 }
 
-/* "Name=number;Name=number". Anything malformed is skipped and said. */
+/* "Name=number;Name=number". An entry it cannot use is skipped, and said. */
 static void read_rules(const char *s)
 {
     while (*s) {
         size_t len = strcspn(s, ";"), name = strcspn(s, "=;");
-        char num[32], *end;
-        if (len) {
-            size_t vl = name < len ? len - name - 1 : 0;
-            float v = NAN;
-            if (vl && vl < sizeof num) {
-                memcpy(num, s + name + 1, vl);
-                num[vl] = 0;
-                v = strtof(num, &end);
-                if (*end || !strchr("0123456789.", num[0])) v = NAN;
-            }
-            if (!isfinite(v) || v < 0 || v > 1e6f || name >= sizeof rules[0].name ||
-                strncmp(s, "Difficulty.", 11) || strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.") != name)
-                SAY("skipped an entry that is not Difficulty.<Name>=<number from 0 to 1000000>.\n");
-            else if (n_rules < MAX_RULES) {
-                memcpy(rules[n_rules].name, s, name);
-                rules[n_rules++].value = v;
-            }
+        size_t vl = name < len ? len - name - 1 : 0;
+        const char *v = s + name + 1;
+        char num[16], *end = num;
+        float f = 0;
+        int k = N_KNOWN;
+        if (vl && vl < sizeof num && strspn(v, "0123456789.") >= vl) {
+            memcpy(num, v, vl);
+            num[vl] = 0;
+            f = strtof(num, &end);
         }
+        if (end != num && !*end && f >= 0 && f <= 1e6f && !strncmp(s, "Difficulty.", 11))
+            for (k = 0; k < N_KNOWN; k++)
+                if (strlen(known[k]) == name - 11 && !memcmp(known[k], s + 11, name - 11)) break;
+        if (k < N_KNOWN) {
+            n_rules += !asked[k];
+            asked[k] = 1;
+            value[k] = f; /* the last one wins */
+        } else if (len) SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
         s += len + (s[len] == ';');
     }
 }
@@ -152,6 +224,7 @@ static const char *find_functions(const char *path, uintptr_t base)
     if (p == MAP_FAILED) return "unreadable symbol file";
     madvise((void *)p, size, MADV_SEQUENTIAL);
     memcpy(&n, p, 4);
+    build = n;
     size_t names = 4 + (size_t)n * 20;
     if (n < 2 || names >= size) { err = "symbol file in another format"; goto out; }
 
@@ -222,6 +295,14 @@ static const char *install(const char *sym)
         if (found[f].at < im.code || found[f].end > im.code_end || found[f].end <= found[f].at || found[f].end - found[f].at > 8192)
             return "a function it needs is not where it should be";
 
+    /* These two are only called, so nothing below ties them to the symbol file.
+     * Their opening bytes must match, or the file belongs to another build. */
+    static const unsigned char realloc_is[] = { 0x55, 0x41, 0x56, 0x53, 0x89, 0xd1, 0x48, 0x89, 0xf2, 0x48, 0x89, 0xfb, 0x48, 0x8b, 0x3d };
+    static const unsigned char fname_is[] = { 0x53, 0x48, 0x89, 0xf0, 0x48, 0x89, 0xfb, 0x48, 0x85, 0xf6, 0x74, 0x38, 0x0f, 0xb7, 0x38, 0x31, 0xc9, 0x48, 0x89, 0xc6, 0x66, 0x85, 0xff };
+    if (found[F_REALLOC].end - found[F_REALLOC].at < sizeof realloc_is || memcmp((void *)found[F_REALLOC].at, realloc_is, sizeof realloc_is) ||
+        found[F_FNAME].end - found[F_FNAME].at < sizeof fname_is || memcmp((void *)found[F_FNAME].at, fname_is, sizeof fname_is))
+        return "a function it calls has changed, or the symbol file is from another build";
+
     /* The list must still be at LIST_AT with 12-byte entries:
      *   movsxd rax,[r13+0xd0]; test rax,rax; je ..; mov r15,[r13+0xc8]   and   add r15,12 */
     static const unsigned char num[] = { 0x49, 0x63, 0x85, LIST_AT + 8, 0, 0, 0, 0x48, 0x85, 0xc0, 0x0f, 0x84 };
@@ -261,12 +342,11 @@ static const char *install(const char *sym)
     int32_t r32 = (int32_t)rel;
     uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), from = (uintptr_t)call & ~(page - 1);
     uintptr_t to_end = ((uintptr_t)call + 5 + page - 1) & ~(page - 1);
-    if (mprotect((void *)from, to_end - from, PROT_READ | PROT_WRITE)) return "not allowed to change code";
+    /* Ask for write AND execute at once: a system that forbids this says so before
+     * anything is changed, and the page never stops being runnable. */
+    if (mprotect((void *)from, to_end - from, PROT_READ | PROT_WRITE | PROT_EXEC)) return "not allowed to change code";
     memcpy(call + 1, &r32, 4);
-    if (mprotect((void *)from, to_end - from, PROT_READ | PROT_EXEC)) {
-        SAY("ERROR: could not finish. Stopping, so the next start is clean.\n");
-        _exit(1);
-    }
+    if (mprotect((void *)from, to_end - from, PROT_READ | PROT_EXEC)) SAY("note: one page of code stayed writable\n");
     __builtin___clear_cache((char *)call, (char *)call + 5);
     return 0;
 }
@@ -279,9 +359,11 @@ __attribute__((constructor)) static void start(void)
     if (len < want || memcmp(path + len - want, EXE, (size_t)want)) return; /* not the game: a shell, awk, ... */
     const char *s = getenv("MAISERVER_DW_RULES");
     if (s) read_rules(s);
-    if (!n_rules) { SAY("no rules to set. Running normally.\n"); return; }
+    if (!n_rules) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
-    if (err) SAY("OFF: %s. Running normally.\n", err);
-    else SAY("ready: %d rules wait for the world.\n", n_rules);
+    if (err) { SAY("disabled: %s\n", err); return; }
+    SAY("ready " VERSION " on " GAME " %u\n", build);
+    for (size_t i = 0; i < sizeof tested / sizeof *tested; i++) if (tested[i] == build) return;
+    SAY("untested build %u: running, report issues at https://maiserver.com\n", build);
 }
