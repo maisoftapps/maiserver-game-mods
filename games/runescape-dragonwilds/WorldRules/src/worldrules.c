@@ -35,6 +35,7 @@
  * BUILD  gcc -O2 -fPIC -shared -Wall -Wextra -o worldrules.so worldrules.c
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <link.h>
 #include <stdint.h>
@@ -199,13 +200,15 @@ done:
     ((void (*)(char *))found[F_APPLY].at)(component);
 }
 
-/* "Name=number", apart by ';' or on lines of their own; # starts a comment. An entry
+/* "Name=number", apart by ';' or on lines of their own; # starts a comment, to the end of
+ * the line. An entry
  * it cannot use is skipped, and said. */
 static void read_rules(const char *s)
 {
     while (*s) {
         s += strspn(s, "; \t\r\n");
-        size_t len = strcspn(s, *s == '#' ? "\r\n" : ";\r\n"), name = strcspn(s, "=;\r\n");
+        if (*s == '#') { s += strcspn(s, "\r\n"); continue; }
+        size_t len = strcspn(s, ";#\r\n"), name = strcspn(s, "=;#\r\n");
         const char *next = s + len;
         while (len && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
         size_t vl = name < len ? len - name - 1 : 0;
@@ -225,7 +228,7 @@ static void read_rules(const char *s)
             n_rules += !asked[k];
             asked[k] = 1;
             value[k] = f; /* the last one wins */
-        } else if (len && *s != '#') SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
+        } else if (len) SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
         s = next;
     }
 }
@@ -233,11 +236,22 @@ static void read_rules(const char *s)
 static char file[4096]; /* the rules file, as a full path: the game changes folder */
 struct stamp { struct timespec at; off_t size; ino_t ino; };
 
+#define UNREADABLE ((ino_t)-1)
+
+/* ino is 0 when there is no file, UNREADABLE when we cannot tell or it is not a file. */
 static struct stamp stamp(void)
 {
     struct stat st;
     struct stamp none = { 0 };
-    if (!*file || stat(file, &st) || !S_ISREG(st.st_mode)) return none;
+    if (!*file) return none;
+    if (stat(file, &st)) {
+        if (errno != ENOENT) none.ino = UNREADABLE;
+        return none;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        none.ino = UNREADABLE;
+        return none;
+    }
     return (struct stamp){ st.st_mtim, st.st_size, st.st_ino };
 }
 
@@ -246,25 +260,36 @@ static int same(struct stamp a, struct stamp b)
     return a.at.tv_sec == b.at.tv_sec && a.at.tv_nsec == b.at.tv_nsec && a.size == b.size && a.ino == b.ino;
 }
 
-/* The rules from the environment, then the file's, which win. 0: could not read the file. */
-static int load_rules(void)
+static char text[16384]; /* what the rules file says */
+
+/* Reads the file into `text`; no file is an empty one. Returns why not, or 0. */
+static const char *read_file(void)
 {
-    static char text[16384];
+    static char fresh[sizeof text];
     ssize_t len = 0;
-    if (stamp().ino) {
+    ino_t ino = stamp().ino;
+    if (ino == UNREADABLE) return "cannot be read";
+    if (ino) {
         int fd = open(file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0) return 0;
-        len = read(fd, text, sizeof text - 1);
+        if (fd < 0) return "cannot be read";
+        len = read(fd, fresh, sizeof fresh);
         close(fd);
-        if (len < 0) return 0;
+        if (len < 0) return "cannot be read";
+        if (len == sizeof fresh) return "is too long, 16 KB is the most";
     }
+    memcpy(text, fresh, (size_t)len);
     text[len] = 0;
+    return 0;
+}
+
+/* The rules from the environment, then the file's, which win. */
+static void use_rules(void)
+{
+    const char *env = getenv("MAISERVER_DW_RULES");
     memset(asked, 0, sizeof asked);
     n_rules = 0;
-    const char *env = getenv("MAISERVER_DW_RULES");
     if (env) read_rules(env);
     read_rules(text);
-    return 1;
 }
 
 /* Is the component still the one we saw? Read through the kernel, which answers
@@ -279,33 +304,40 @@ static int alive(void)
 }
 
 static struct stamp seen;
+static int changed; /* the file has news, or could not be read yet */
 
 /* Runs in place of UEngine::TickDeferredCommands(), once a frame on the game thread. */
 static void tick(void *engine)
 {
-    static time_t next;
-    static int changed;
+    static int64_t next;
+    static const char *told;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
-    if (t.tv_sec >= next) {
+    int64_t ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    if (ms >= next) {
         struct stamp now = stamp();
-        next = t.tv_sec + 1;
+        next = ms + 1000;
         if (!same(now, seen)) {
             seen = now;
             changed = 1; /* read it once it has been still for a second: it may be half written */
+            told = 0;
         } else if (changed) {
-            float had[N_KNOWN];
-            char had_asked[N_KNOWN];
-            memcpy(had, value, sizeof had);
-            memcpy(had_asked, asked, sizeof had_asked);
-            if (load_rules()) {
+            const char *err = read_file(); /* until it can be read, the rules stay as they are */
+            if (err && err != told) SAY("the rules file %s, nothing changed\n", told = err);
+            if (!err) {
+                float had[N_KNOWN];
+                char had_asked[N_KNOWN];
                 int differs = 0;
+                memcpy(had, value, sizeof had);
+                memcpy(had_asked, asked, sizeof had_asked);
                 changed = 0;
+                told = 0;
+                use_rules();
                 for (int i = 0; i < N_KNOWN; i++) differs |= asked[i] != had_asked[i] || (asked[i] && value[i] != had[i]);
                 if (differs && alive()) {
                     SAY("the rules file changed\n");
                     ((void (*)(char *))found[F_COPY].at)(current);
-                }
+                } else if (differs) SAY("the rules file changed, for the next world that starts\n");
             }
         }
     }
@@ -460,8 +492,12 @@ static const char *install_live(const struct image *im)
         return "how the game sends its rules has changed";
     unsigned char *call = only_call(F_TICK, F_DEFER);
     if (!call) return "the game's main loop has changed";
-    /* The call first: on its own it only watches the file. */
-    if (!point_at_stub(call, 1) || !poke(cond + 4, "", 1)) return "not allowed to change code";
+    /* `alive` must work here: some containers forbid the call it makes. */
+    struct object test;
+    struct iovec to = { &test, sizeof test }, from = { stubs, sizeof test };
+    if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) != (ssize_t)sizeof test) return "not allowed to check the game's memory";
+    /* The sending first: on its own it changes nothing, as the list stays the same. */
+    if (!poke(cond + 4, "", 1) || !point_at_stub(call, 1)) return "not allowed to change code";
     return 0;
 }
 
@@ -526,14 +562,20 @@ __attribute__((constructor)) static void start(void)
     if (pre && !strpbrk(pre, ": ")) unsetenv("LD_PRELOAD");
     const char *name = getenv("MAISERVER_DW_RULES_FILE");
     if (name && *name) {
-        char cwd[2048];
-        if (*name == '/') cwd[0] = 0;
-        else if (!getcwd(cwd, sizeof cwd)) name = "";
+        char cwd[2048] = "";
+        if (*name != '/' && !getcwd(cwd, sizeof cwd)) name = "";
         int n = snprintf(file, sizeof file, "%s%s%s", cwd, *cwd ? "/" : "", name);
-        if (!*name || n >= (int)sizeof file) *file = 0;
+        if (!*name || n >= (int)sizeof file) {
+            *file = 0;
+            SAY("the rules file's path cannot be used\n");
+        }
     }
     seen = stamp();
-    if (!load_rules()) SAY("could not read the rules file\n");
+    const char *bad = read_file();
+    if (bad) SAY("the rules file %s\n", bad);
+    else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
+    changed = !!bad; /* keep trying */
+    use_rules();
     if (!n_rules && !*file) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);

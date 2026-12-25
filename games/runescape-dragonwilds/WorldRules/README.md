@@ -36,8 +36,9 @@ LD_PRELOAD=./worldrules.so MAISERVER_DW_RULES_FILE=WorldRules.ini \
 ```
 
 **Changes apply while the server runs.** Save the file and the world has the new rules
-within about 3 seconds, for the players who are on as well. Take a rule out and it is
-back to normal. The number is 0 to 1000000, in plain digits; `#` starts a comment.
+within about 3 seconds. Take a rule out, or remove the file, and it is back to normal.
+The number is 0 to 1000000, in plain digits; `#` starts a comment, and the file may be
+up to 16 KB. A file that cannot be read changes nothing, and the log says so.
 
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
 Those are read at the start only, and the file wins.
