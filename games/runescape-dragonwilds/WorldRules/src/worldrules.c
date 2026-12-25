@@ -8,10 +8,11 @@
  * list the server sends to its players, and leaves the world's difficulty alone.
  *
  *   LD_PRELOAD=./worldrules.so \
- *   MAISERVER_DW_RULES='Difficulty.Player.InventoryCarryCapacityScale=10' \
+ *   MAISERVER_DW_RULES_FILE=WorldRules.ini \
  *   ./RSDragonwildsServer-Linux-Shipping ...
  *
- * Players install nothing. Nothing is written to the save or to disk, so a
+ * The file holds one rule per line, "Difficulty.Player.InventoryCarryCapacityScale=10".
+ * Saving it changes the running world within seconds. Players install nothing. Nothing is written to the save or to disk, so a
  * start without this library is a normal start.
  *
  * HOW. The server ships a symbol file naming its functions. We find
@@ -20,6 +21,13 @@
  *   USurvivalDifficultyComponent::UpdateDifficultySubsystem()
  * and point that one call at `apply` below, which adds ours first. If anything
  * is not exactly as expected, nothing is changed and the log says why.
+ *
+ * LIVE. The game sends the list to a player once, as they join. We register it as
+ * sent whenever it changes instead (one byte in GetLifetimeReplicatedProps); the
+ * player's own game already handles its arrival. One call in the main loop goes
+ * through `tick`, which looks at the file each second and, when it changed, runs
+ * the game's copy function again: that empties the list and refills it. If a game
+ * update moves any of this, only the live part is off: rules apply at the next start.
  *
  * Finding code through the symbol file, and refusing on any mismatch, follows
  * dragonwilds-netspeed by jordanarldt (MIT). See THIRD_PARTY.md.
@@ -35,11 +43,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.1.1"
+#define VERSION "0.2.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -120,18 +130,30 @@ static int n_rules;
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_FUNCS };
+/* The last three are for changing rules live only. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, N_FUNCS };
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
     "FMemory::Realloc(void*, unsigned long, unsigned int)",
     "FName::FName(char16_t const*, EFindName)",
+    "USurvivalDifficultyComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty, TSizedDefaultAllocator<32> >&) const",
+    "FEngineLoop::Tick()",
+    "UEngine::TickDeferredCommands()",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
+
+/* The start of a UObject. All but the flags stay the same for its whole life. */
+struct object { void *vtable; uint32_t flags, index; void *class_, *name, *outer; };
+#define DYING 0x40018000u /* garbage, or its destruction has begun */
+static char *current;        /* the component of the world that is running */
+static struct object current_is;
 
 /* Runs in place of UpdateDifficultySubsystem(), on the game thread, server only. */
 static void apply(char *component)
 {
+    current = component;
+    memcpy(&current_is, component, sizeof current_is);
     struct list *l = (struct list *)(component + LIST_AT);
     void *(*re)(void *, unsigned long, unsigned) = (void *)found[F_REALLOC].at;
     void (*fname)(uint32_t *, const uint16_t *, int) = (void *)found[F_FNAME].at;
@@ -177,11 +199,15 @@ done:
     ((void (*)(char *))found[F_APPLY].at)(component);
 }
 
-/* "Name=number;Name=number". An entry it cannot use is skipped, and said. */
+/* "Name=number", apart by ';' or on lines of their own; # starts a comment. An entry
+ * it cannot use is skipped, and said. */
 static void read_rules(const char *s)
 {
     while (*s) {
-        size_t len = strcspn(s, ";"), name = strcspn(s, "=;");
+        s += strspn(s, "; \t\r\n");
+        size_t len = strcspn(s, *s == '#' ? "\r\n" : ";\r\n"), name = strcspn(s, "=;\r\n");
+        const char *next = s + len;
+        while (len && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
         size_t vl = name < len ? len - name - 1 : 0;
         const char *v = s + name + 1;
         char num[16], *end = num;
@@ -199,9 +225,91 @@ static void read_rules(const char *s)
             n_rules += !asked[k];
             asked[k] = 1;
             value[k] = f; /* the last one wins */
-        } else if (len) SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
-        s += len + (s[len] == ';');
+        } else if (len && *s != '#') SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
+        s = next;
     }
+}
+
+static char file[4096]; /* the rules file, as a full path: the game changes folder */
+struct stamp { struct timespec at; off_t size; ino_t ino; };
+
+static struct stamp stamp(void)
+{
+    struct stat st;
+    struct stamp none = { 0 };
+    if (!*file || stat(file, &st) || !S_ISREG(st.st_mode)) return none;
+    return (struct stamp){ st.st_mtim, st.st_size, st.st_ino };
+}
+
+static int same(struct stamp a, struct stamp b)
+{
+    return a.at.tv_sec == b.at.tv_sec && a.at.tv_nsec == b.at.tv_nsec && a.size == b.size && a.ino == b.ino;
+}
+
+/* The rules from the environment, then the file's, which win. 0: could not read the file. */
+static int load_rules(void)
+{
+    static char text[16384];
+    ssize_t len = 0;
+    if (stamp().ino) {
+        int fd = open(file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) return 0;
+        len = read(fd, text, sizeof text - 1);
+        close(fd);
+        if (len < 0) return 0;
+    }
+    text[len] = 0;
+    memset(asked, 0, sizeof asked);
+    n_rules = 0;
+    const char *env = getenv("MAISERVER_DW_RULES");
+    if (env) read_rules(env);
+    read_rules(text);
+    return 1;
+}
+
+/* Is the component still the one we saw? Read through the kernel, which answers
+ * "no" where reading freed memory ourselves would stop the server. */
+static int alive(void)
+{
+    struct object now;
+    struct iovec to = { &now, sizeof now }, from = { current, sizeof now };
+    return current && process_vm_readv(getpid(), &to, 1, &from, 1, 0) == (ssize_t)sizeof now && !(now.flags & DYING) &&
+           now.vtable == current_is.vtable && now.index == current_is.index && now.class_ == current_is.class_ &&
+           now.name == current_is.name && now.outer == current_is.outer;
+}
+
+static struct stamp seen;
+
+/* Runs in place of UEngine::TickDeferredCommands(), once a frame on the game thread. */
+static void tick(void *engine)
+{
+    static time_t next;
+    static int changed;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
+    if (t.tv_sec >= next) {
+        struct stamp now = stamp();
+        next = t.tv_sec + 1;
+        if (!same(now, seen)) {
+            seen = now;
+            changed = 1; /* read it once it has been still for a second: it may be half written */
+        } else if (changed) {
+            float had[N_KNOWN];
+            char had_asked[N_KNOWN];
+            memcpy(had, value, sizeof had);
+            memcpy(had_asked, asked, sizeof had_asked);
+            if (load_rules()) {
+                int differs = 0;
+                changed = 0;
+                for (int i = 0; i < N_KNOWN; i++) differs |= asked[i] != had_asked[i] || (asked[i] && value[i] != had[i]);
+                if (differs && alive()) {
+                    SAY("the rules file changed\n");
+                    ((void (*)(char *))found[F_COPY].at)(current);
+                }
+            }
+        }
+    }
+    ((void (*)(void *))found[F_DEFER].at)(engine);
 }
 
 /*
@@ -233,10 +341,12 @@ static const char *find_functions(const char *path, uintptr_t base)
         const unsigned char *q = p + names;
         for (;; q += len) {
             q = memmem(q, size - (size_t)(q - p), func[f], len);
-            if (!q) { err = "a function it needs is gone"; goto out; }
+            if (!q) break;
             if ((q == p + names || q[-1] == '\n') && q + len < p + size && q[len] == '\n') break;
         }
-        want[f] = (uint32_t)(q - p - names);
+        if (!q && f < N_NEEDED) { err = "a function it needs is gone"; goto out; }
+        if (!q) left--;
+        want[f] = q ? (uint32_t)(q - p - names) : UINT32_MAX;
     }
     int open_f = -1;
     for (uint32_t i = 0; i < n; i++) {
@@ -259,7 +369,7 @@ static const char *find_functions(const char *path, uintptr_t base)
                 left--;
             }
     }
-    if (left || open_f >= 0) err = "a function it needs has no address";
+    for (int f = 0; f < N_NEEDED; f++) if (!found[f].end) err = "a function it needs has no address";
 out:
     munmap((void *)p, size);
     return err;
@@ -285,15 +395,86 @@ static int first_image(struct dl_phdr_info *in, size_t size, void *arg)
     return 1; /* the first entry is the program itself */
 }
 
+static int in_code(int f, const struct image *im, size_t most)
+{
+    return found[f].at >= im->code && found[f].end <= im->code_end && found[f].end > found[f].at && found[f].end - found[f].at <= most;
+}
+
+/* The one call from function `in` to function `to`, or 0 if there are none or several. */
+static unsigned char *only_call(int in, int to)
+{
+    unsigned char *call = 0;
+    for (unsigned char *c = (void *)found[in].at; c + 5 <= (unsigned char *)found[in].end; c++) {
+        int32_t rel;
+        if (*c != 0xe8) continue;
+        memcpy(&rel, c + 1, 4);
+        if ((uintptr_t)(c + 5) + (intptr_t)rel != found[to].at) continue;
+        if (call) return 0;
+        call = c;
+    }
+    return call;
+}
+
+/* Changes a few bytes of the game's code. It asks for write AND execute at once: a
+ * system that forbids this says so before anything is changed, and the page never
+ * stops being runnable. */
+static int poke(unsigned char *at, const void *bytes, size_t n)
+{
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), from = (uintptr_t)at & ~(page - 1);
+    size_t len = (((uintptr_t)at + n + page - 1) & ~(page - 1)) - from;
+    if (mprotect((void *)from, len, PROT_READ | PROT_WRITE | PROT_EXEC)) return 0;
+    memcpy(at, bytes, n);
+    if (mprotect((void *)from, len, PROT_READ | PROT_EXEC)) SAY("note: one page of code stayed writable\n");
+    __builtin___clear_cache((char *)at, (char *)at + n);
+    return 1;
+}
+
+static unsigned char *stubs; /* a page near the game's code: a call reaches 2 GB, and this library is further away */
+
+static void write_stub(int i, uintptr_t to)
+{
+    unsigned char *p = stubs + i * 16;
+    memcpy(p, "\x48\xb8", 2);       /* mov rax, to */
+    memcpy(p + 2, &to, 8);
+    memcpy(p + 10, "\xff\xe0", 2);  /* jmp rax */
+}
+
+static int point_at_stub(unsigned char *call, int i)
+{
+    int32_t rel = (int32_t)((intptr_t)(stubs + i * 16) - (intptr_t)(call + 5));
+    return poke(call + 1, &rel, 4);
+}
+
+/* The parts that let a rule change while the world runs. Returns why not, or 0. */
+static const char *install_live(const struct image *im)
+{
+    if (!in_code(F_PROPS, im, 1024) || !in_code(F_TICK, im, 65536) || !in_code(F_DEFER, im, 65536)) return "a function it needs is gone";
+    /* FDoRepLifetimeParams on the stack: not push based, no other callback, and
+     *   mov dword [rsp+0x10], COND_InitialOnly */
+    static const unsigned char push[] = { 0xc6, 0x44, 0x24, 0x18, 0 };
+    static const unsigned char once[] = { 0xc7, 0x44, 0x24, 0x10, 1, 0, 0, 0 };
+    unsigned char *p = (void *)found[F_PROPS].at;
+    size_t len = found[F_PROPS].end - found[F_PROPS].at;
+    unsigned char *cond = memmem(p, len, once, sizeof once);
+    if (!cond || !memmem(p, len, push, sizeof push) || memmem(cond + 1, len - (size_t)(cond + 1 - p), once, sizeof once))
+        return "how the game sends its rules has changed";
+    unsigned char *call = only_call(F_TICK, F_DEFER);
+    if (!call) return "the game's main loop has changed";
+    /* The call first: on its own it only watches the file. */
+    if (!point_at_stub(call, 1) || !poke(cond + 4, "", 1)) return "not allowed to change code";
+    return 0;
+}
+
+static const char *not_live; /* why a change waits for the next start */
+
 static const char *install(const char *sym)
 {
     struct image im = { 0 };
     dl_iterate_phdr(first_image, &im);
     const char *err = find_functions(sym, im.lo);
     if (err) return err;
-    for (int f = 0; f < N_FUNCS; f++)
-        if (found[f].at < im.code || found[f].end > im.code_end || found[f].end <= found[f].at || found[f].end - found[f].at > 8192)
-            return "a function it needs is not where it should be";
+    for (int f = 0; f < N_NEEDED; f++)
+        if (!in_code(f, &im, 8192)) return "a function it needs is not where it should be";
 
     /* These two are only called, so nothing below ties them to the symbol file.
      * Their opening bytes must match, or the file belongs to another build. */
@@ -314,40 +495,21 @@ static const char *install(const char *sym)
     if (!m || (size_t)(m - a) + sizeof num + 4 + sizeof dat > alen || memcmp(m + sizeof num + 4, dat, sizeof dat) || !memmem(a, alen, step, sizeof step))
         return "the game's rule list has changed";
 
-    /* The one call to patch: e8 rel32, preceded by mov rdi,rbx (the component). */
-    unsigned char *call = 0;
-    for (unsigned char *c = (void *)(found[F_COPY].at + 3); c + 5 <= (unsigned char *)found[F_COPY].end; c++) {
-        int32_t rel;
-        if (*c != 0xe8 || c[-3] != 0x48 || c[-2] != 0x89 || c[-1] != 0xdf) continue;
-        memcpy(&rel, c + 1, 4);
-        if ((uintptr_t)(c + 5) + (intptr_t)rel != found[F_APPLY].at) continue;
-        if (call) return "more than one place to change";
-        call = c;
-    }
-    if (!call) return "the place to change is gone";
+    /* The one call to patch, preceded by mov rdi,rbx (the component). */
+    unsigned char *call = only_call(F_COPY, F_APPLY);
+    if (!call || call < (unsigned char *)found[F_COPY].at + 3 || memcmp(call - 3, "\x48\x89\xdf", 3)) return "the place to change is gone";
 
-    /* A call reaches 2 GB, and this library is further away: go through a stub. */
-    unsigned char *stub = MAP_FAILED;
-    for (uintptr_t at = (im.code_end + 0x40000000ul) & ~0xfffful, i = 0; i < 64 && stub == MAP_FAILED; i++, at += 0x100000)
-        stub = mmap((void *)at, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    if (stub == MAP_FAILED) return "no memory near the game's code";
-    intptr_t rel = (intptr_t)stub - (intptr_t)(call + 5);
-    if (rel != (int32_t)rel) { munmap(stub, 4096); return "no memory near the game's code"; }
-    void (*to)(char *) = apply;
-    memcpy(stub, "\x48\xb8", 2);        /* mov rax, apply */
-    memcpy(stub + 2, &to, 8);
-    memcpy(stub + 10, "\xff\xe0", 2);   /* jmp rax */
-    if (mprotect(stub, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
-
-    int32_t r32 = (int32_t)rel;
-    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), from = (uintptr_t)call & ~(page - 1);
-    uintptr_t to_end = ((uintptr_t)call + 5 + page - 1) & ~(page - 1);
-    /* Ask for write AND execute at once: a system that forbids this says so before
-     * anything is changed, and the page never stops being runnable. */
-    if (mprotect((void *)from, to_end - from, PROT_READ | PROT_WRITE | PROT_EXEC)) return "not allowed to change code";
-    memcpy(call + 1, &r32, 4);
-    if (mprotect((void *)from, to_end - from, PROT_READ | PROT_EXEC)) SAY("note: one page of code stayed writable\n");
-    __builtin___clear_cache((char *)call, (char *)call + 5);
+    stubs = MAP_FAILED;
+    for (uintptr_t at = (im.code_end + 0x40000000ul) & ~0xfffful, i = 0; i < 64 && stubs == MAP_FAILED; i++, at += 0x100000)
+        stubs = mmap((void *)at, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (stubs == MAP_FAILED) return "no memory near the game's code";
+    intptr_t far = (intptr_t)stubs - (intptr_t)im.code;
+    if (far != (int32_t)far) { munmap(stubs, 4096); return "no memory near the game's code"; }
+    write_stub(0, (uintptr_t)apply);
+    write_stub(1, (uintptr_t)tick);
+    if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
+    if (!point_at_stub(call, 0)) return "not allowed to change code";
+    not_live = *file ? install_live(&im) : "no rules file was named";
     return 0;
 }
 
@@ -357,13 +519,27 @@ __attribute__((constructor)) static void start(void)
     ssize_t len = readlink("/proc/self/exe", path, 4095);
     ssize_t want = sizeof EXE - 1;
     if (len < want || memcmp(path + len - want, EXE, (size_t)want)) return; /* not the game: a shell, awk, ... */
-    const char *s = getenv("MAISERVER_DW_RULES");
-    if (s) read_rules(s);
-    if (!n_rules) return; /* changes nothing until asked */
+    /* We are in. The game's helper programs run from other folders, where a relative
+     * path to us fails with an ld.so error line each, and they have no use for us. A
+     * list with other libraries in it is not ours to change. */
+    const char *pre = getenv("LD_PRELOAD");
+    if (pre && !strpbrk(pre, ": ")) unsetenv("LD_PRELOAD");
+    const char *name = getenv("MAISERVER_DW_RULES_FILE");
+    if (name && *name) {
+        char cwd[2048];
+        if (*name == '/') cwd[0] = 0;
+        else if (!getcwd(cwd, sizeof cwd)) name = "";
+        int n = snprintf(file, sizeof file, "%s%s%s", cwd, *cwd ? "/" : "", name);
+        if (!*name || n >= (int)sizeof file) *file = 0;
+    }
+    seen = stamp();
+    if (!load_rules()) SAY("could not read the rules file\n");
+    if (!n_rules && !*file) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
     if (err) { SAY("disabled: %s\n", err); return; }
     SAY("ready " VERSION " on " GAME " %u\n", build);
+    if (not_live) SAY("changes apply at the next start: %s\n", not_live);
     for (size_t i = 0; i < sizeof tested / sizeof *tested; i++) if (tested[i] == build) return;
     SAY("untested build %u: running, report issues at https://maiserver.com\n", build);
 }

@@ -79,8 +79,9 @@ source.
 A game with no mod loader (Dragonwilds' Linux server) gets a small library loaded
 with `LD_PRELOAD`. Sections 1, 2, 3, 6 and the honesty rules of 8 hold as they
 are: it checks everything it relies on before it changes anything, and steps
-aside with a `disabled:` line. It takes its settings from the environment, so a
-change needs a restart, and its README says so.
+aside with a `disabled:` line. Its settings are in a file it watches, so a change
+applies while the server runs. Where the game makes that impossible, its README says
+that a change needs a restart.
 
 ## The optional sidecar: `maiserver.json`
 
