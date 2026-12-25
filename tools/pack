@@ -46,8 +46,14 @@ rm -rf "$stage" && mkdir -p "$stage"
 cp "$pkg/manifest.json" "$pkg/README.md" "$pkg/CHANGELOG.md" "$pkg/icon.png" "$dll" "$stage/"
 [[ -f "$pkg/maiserver.json" ]] && cp "$pkg/maiserver.json" "$stage/"
 
-# Same inputs, same zip: fixed timestamps, no extra attributes.
-find "$stage" -exec touch -t 202601010000 {} +
+# Same inputs, same zip: a fixed time per version, no extra attributes. Not one
+# time for every version: BepInEx caches what it reads from a DLL by the file's
+# time, and with the same time it goes on naming the old version after an update.
+stamp=$(perl -MPOSIX -e '
+  my ($major, $minor, $patch) = split /\./, $ARGV[0];
+  print strftime("%Y%m%d%H%M", 0, ($major * 10000 + $minor * 100 + $patch), 0, 1, 0, 126);
+' "$version")
+find "$stage" -exec touch -t "$stamp" {} +
 out="$game-$mod-$version.zip"
 rm -f "dist/$out"
 (cd "$stage" && zip -X -q -r "../../$out" .)
