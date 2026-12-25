@@ -55,8 +55,9 @@ normal rules again. If a game update changes something it relies on, it says
 
 ## Tested
 
-Game build 5.6.1-271820 (hotfix), 25 December 2026: a new world, an existing
-world, two rules at once, an unknown rule, a missing symbol file, and removal.
-Not yet confirmed with a player online.
+Game build 5.6.1-271820 (hotfix), 25 December 2026. Version 0.1.1: an existing
+world, bad entries, and a symbol file from another build. Version 0.1.0: a new
+world, two rules at once, a missing symbol file, and removal. Not yet confirmed
+with a player online.
 
 Made by [maiServer](https://maiserver.com). MIT licence.
