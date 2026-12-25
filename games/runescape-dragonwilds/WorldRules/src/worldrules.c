@@ -30,7 +30,7 @@
  * update moves any of this, only the live part is off: rules apply at the next start.
  *
  * A player's screen shows the carry limit as it was when their load last changed. So
- * after a change we add 0.01 to each player's recorded load and take it off again a
+ * after a change we add 0.0137 to each player's recorded load and take it off again a
  * second later: their game redraws both times. See `redraw`.
  *
  * Finding code through the symbol file, and refusing on any mismatch, follows
@@ -318,7 +318,7 @@ static int alive(const struct held *h)
 }
 
 #define LOAD_AT 0xf8 /* a player's load inside the component; checked against the code before use */
-#define NUDGE 0.01f
+#define NUDGE 0.0137f /* no real item weighs this, so the game setting the same number is unlikely */
 static struct { struct held who; float was; } player[64];
 #define N_PLAYERS (int)(sizeof player / sizeof *player)
 
@@ -326,8 +326,10 @@ static struct { struct held who; float was; } player[64];
 static void player_begins(char *component)
 {
     int k = -1;
-    for (int i = 0; i < N_PLAYERS && k < 0; i++)
-        if (player[i].who.at == component || !alive(&player[i].who)) k = i;
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (player[i].who.at == component) player[i].who.at = 0; /* never remember one twice */
+        if (k < 0 && !alive(&player[i].who)) k = i;
+    }
     if (k >= 0) {
         hold(&player[k].who, component);
         player[k].was = -1;
@@ -347,7 +349,7 @@ static void redraw(int back)
         if (back) {
             if (player[i].was >= 0 && load == player[i].was + NUDGE) weigh(player[i].who.at, player[i].was);
             player[i].was = -1;
-        } else if (load >= 0 && load < 1e5f) { /* above that 0.01 is lost in the rounding */
+        } else if (load >= 0 && load < 1e5f) { /* above that it is lost in the rounding */
             player[i].was = load;
             weigh(player[i].who.at, load + NUDGE);
         }
