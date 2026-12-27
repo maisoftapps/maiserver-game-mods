@@ -98,7 +98,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
-- 0.4.0: the status file on an empty server (0). Not yet with a player on.
+- 0.4.0: the status file on an empty server (0), and with one real player on (1).
 - 0.3.1: `default`, and long numbers.
 - 0.3.0: 49 of the rules at once, highest and lowest values, changed while the server ran.
   No player was on, so what each one feels like in play is not confirmed.
