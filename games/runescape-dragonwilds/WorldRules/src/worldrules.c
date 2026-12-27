@@ -12,8 +12,13 @@
  *   ./RSDragonwildsServer-Linux-Shipping ...
  *
  * The file holds one rule per line, "Difficulty.Player.InventoryCarryCapacityScale=10".
- * Saving it changes the running world within seconds. Players install nothing. Nothing is written to the save or to disk, so a
- * start without this library is a normal start.
+ * Saving it changes the running world within seconds. Players install nothing.
+ * Nothing is written to the save, so a start without this library is a normal start.
+ *
+ * COUNT. MAISERVER_DW_STATUS_FILE=WorldRules.status.json names a file that says how many
+ * players are connected, {"players":2}, by the game's own count. It is there only while
+ * a world runs and the count is known: no file means unknown, never nobody. Without the
+ * variable nothing is written to disk.
  *
  * HOW. The server ships a symbol file naming its functions. We find
  *   USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()
@@ -54,7 +59,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.3.1"
+#define VERSION "0.4.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -142,8 +147,8 @@ static int n_rules;
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
-/* From F_PROPS on they are for changing rules live only; the last three, for the players' screens. */
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, N_FUNCS };
+/* From F_PROPS on they are for changing rules live only; then three for the players' screens and one for the count. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, N_FUNCS };
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
@@ -155,6 +160,7 @@ static const char *const func[N_FUNCS] = {
     "UPlayerEncumbranceComponent::BeginPlay()",
     "UActorComponent::BeginPlay()",
     "UPlayerEncumbranceComponent::SetCurrentCarryWeight(float)",
+    "UGameplayStatics::GetNumPlayerControllers(UObject const*)",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -364,6 +370,38 @@ static void redraw(int back)
     }
 }
 
+static char status[4096]; /* where to say how many players are connected, as a full path */
+static int can_count;
+
+/* Says how many players are connected, when that changed. Each second, on the game thread. */
+static void count_players(void)
+{
+    static int said = -1; /* what the file says; -1: there is none */
+    static int failed;
+    int n = alive(&current) ? ((int (*)(const char *))found[F_COUNT].at)(current.at) : -1;
+    if (n == said) return;
+    if (n < 0) {
+        if (!unlink(status) || errno == ENOENT) said = -1;
+        return;
+    }
+    /* A new file in one step: a reader never sees half of one. */
+    char fresh[sizeof status + 8], line[32];
+    snprintf(fresh, sizeof fresh, "%s.new", status);
+    int len = snprintf(line, sizeof line, "{\"players\":%d}\n", n);
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    int ok = fd >= 0 && write(fd, line, (size_t)len) == len;
+    if (fd >= 0 && close(fd)) ok = 0;
+    if (ok && !rename(fresh, status)) {
+        said = n;
+        failed = 0;
+        return;
+    }
+    /* An old number is worse than none. It is tried again in a second. */
+    if (!unlink(status) || errno == ENOENT) said = -1;
+    if (!failed) SAY("the status file cannot be written\n");
+    failed = 1;
+}
+
 static struct stamp seen;
 static int can_redraw;
 static int changed; /* the file has news, or could not be read yet */
@@ -380,6 +418,7 @@ static void tick(void *engine)
     if (ms >= next) {
         struct stamp now = stamp();
         next = ms + 1000;
+        if (can_count) count_players();
         if (redraws && --redraws) redraw(redraws == 1);
         if (!same(now, seen)) {
             seen = now;
@@ -575,6 +614,16 @@ static const char *install_live(const struct image *im)
         begin = only_call(F_BEGIN, F_BASE_BEGIN);
     can_redraw = begin && point_at_stub(begin, 2);
     if (!can_redraw) SAY("note: a changed carry limit shows on a player's screen once their load changes\n");
+
+    /* The count is only called, so its opening must match: push rax; mov rsi,rdi;
+     * mov rdi,[GEngine]; mov edx,1; call GetWorldFromContextObject; test rax,rax */
+    static const unsigned char count1[] = { 0x50, 0x48, 0x89, 0xfe, 0x48, 0x8b, 0x3d };
+    static const unsigned char count2[] = { 0xba, 1, 0, 0, 0, 0xe8 };
+    static const unsigned char count3[] = { 0x48, 0x85, 0xc0 };
+    const unsigned char *n = (void *)found[F_COUNT].at;
+    can_count = *status && in_code(F_COUNT, im, 256) && found[F_COUNT].end - found[F_COUNT].at >= 24 &&
+                !memcmp(n, count1, sizeof count1) && !memcmp(n + 11, count2, sizeof count2) && !memcmp(n + 21, count3, sizeof count3);
+    if (*status && !can_count) SAY("note: players cannot be counted on this game build\n");
     return 0;
 }
 
@@ -623,8 +672,23 @@ static const char *install(const char *sym)
     write_stub(2, (uintptr_t)player_begins);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
-    not_live = *file ? install_live(&im) : "no rules file was named";
+    not_live = *file || *status ? install_live(&im) : "no rules file was named";
     return 0;
+}
+
+/* The file a variable names, as a full path in `to`: the game changes folder. */
+static void full_path(const char *var, char *to, size_t size)
+{
+    const char *name = getenv(var);
+    char cwd[2048] = "";
+    *to = 0;
+    if (!name || !*name) return;
+    if (*name != '/' && !getcwd(cwd, sizeof cwd)) name = "";
+    int n = snprintf(to, size, "%s%s%s", cwd, *cwd ? "/" : "", name);
+    if (!*name || n >= (int)size) {
+        *to = 0;
+        SAY("the path in %s cannot be used\n", var);
+    }
 }
 
 __attribute__((constructor)) static void start(void)
@@ -638,23 +702,16 @@ __attribute__((constructor)) static void start(void)
      * list with other libraries in it is not ours to change. */
     const char *pre = getenv("LD_PRELOAD");
     if (pre && !strpbrk(pre, ": ")) unsetenv("LD_PRELOAD");
-    const char *name = getenv("MAISERVER_DW_RULES_FILE");
-    if (name && *name) {
-        char cwd[2048] = "";
-        if (*name != '/' && !getcwd(cwd, sizeof cwd)) name = "";
-        int n = snprintf(file, sizeof file, "%s%s%s", cwd, *cwd ? "/" : "", name);
-        if (!*name || n >= (int)sizeof file) {
-            *file = 0;
-            SAY("the rules file's path cannot be used\n");
-        }
-    }
+    full_path("MAISERVER_DW_RULES_FILE", file, sizeof file);
+    full_path("MAISERVER_DW_STATUS_FILE", status, sizeof status);
+    if (*status) unlink(status); /* the last run's count, whatever happens from here */
     seen = stamp();
     const char *bad = read_file();
     if (bad) SAY("the rules file %s\n", bad);
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = !!bad; /* keep trying */
     use_rules();
-    if (!n_rules && !*file) return; /* changes nothing until asked */
+    if (!n_rules && !*file && !*status) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
     if (err) { SAY("disabled: %s\n", err); return; }

@@ -44,6 +44,12 @@ under 16 KB. A file that cannot be read changes nothing, and the log says so.
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
 Those are read at the start only, and the file wins.
 
+**Who is on.** Add `MAISERVER_DW_STATUS_FILE=WorldRules.status.json` and that file says how
+many players are connected, by the game's own count: `{"players":2}`. It follows within
+about a second, and is there only while the count is known: no file means unknown, not
+nobody. After a stop or a crash the last one stays until the next start, so read it only
+while the server runs. It works without a rules file too.
+
 The range is the game's own, from its Custom world menu. "Normal" is the value in a
 Normal world. All names start with `Difficulty.`.
 
@@ -76,22 +82,23 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.3.1 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.4.0 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
 
 ## Safe to remove
 
-It writes nothing to the save or to disk. Start without it and the world has its
+It writes nothing to the save, and to disk only the status file, if you named one. Start without it and the world has its
 normal rules again. If a game update changes something it relies on, it says
 `disabled` with the reason and the server runs as if it were not there. If only the
 part for live changes is affected, it says `changes apply at the next start`.
 
 ## Tested
 
-Game build 5.6.1-271820 (hotfix), 25 December 2026.
+Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
+- 0.4.0: the status file on an empty server (0). Not yet with a player on.
 - 0.3.1: `default`, and long numbers.
 - 0.3.0: 49 of the rules at once, highest and lowest values, changed while the server ran.
   No player was on, so what each one feels like in play is not confirmed.
