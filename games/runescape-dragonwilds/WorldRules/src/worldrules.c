@@ -38,6 +38,10 @@
  * after a change we add 0.0137 to each player's recorded load and take it off again a
  * second later: their game redraws both times. See `redraw`.
  *
+ * MENUS. A player's build and recipe menus ask for the two "all unlocked" rules only when
+ * something is unlocked. So two seconds after one of these changed we send each player the
+ * game's own message for that, with nothing in it. See `refresh`.
+ *
  * Finding code through the symbol file, and refusing on any mismatch, follows
  * dragonwilds-netspeed by jordanarldt (MIT). See THIRD_PARTY.md.
  *
@@ -59,7 +63,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.4.0"
+#define VERSION "0.5.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -147,8 +151,9 @@ static int n_rules;
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
-/* From F_PROPS on they are for changing rules live only; then three for the players' screens and one for the count. */
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, N_FUNCS };
+/* From F_PROPS on they are for changing rules live only; then three for the
+ * players' screens, one for the count and three for their menus. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, N_FUNCS };
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
@@ -161,6 +166,9 @@ static const char *const func[N_FUNCS] = {
     "UActorComponent::BeginPlay()",
     "UPlayerEncumbranceComponent::SetCurrentCarryWeight(float)",
     "UGameplayStatics::GetNumPlayerControllers(UObject const*)",
+    "UProgressComponent::BeginPlay()",
+    "UProgressComponent::Client_OnBuildingsUnlocked(TArray<FDominionDataAssetNetId, TSizedDefaultAllocator<32> > const&, bool)",
+    "UProgressComponent::Client_OnRecipesUnlocked(TArray<FDominionDataAssetNetId, TSizedDefaultAllocator<32> > const&, bool)",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -370,6 +378,29 @@ static void redraw(int back)
     }
 }
 
+static struct held progress[N_PLAYERS]; /* each player's component for what they have unlocked */
+
+/* Runs in place of UActorComponent::BeginPlay() when such a component starts. */
+static void progress_begins(char *component)
+{
+    int k = -1;
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (progress[i].at == component) progress[i].at = 0;
+        if (k < 0 && !alive(&progress[i])) k = i;
+    }
+    if (k >= 0) hold(&progress[k], component);
+    ((void (*)(char *))found[F_BASE_BEGIN].at)(component);
+}
+
+/* Tells every player's game that `what` was unlocked, F_BUILDINGS or F_RECIPES: an empty list,
+ * and "loaded, not earned", which the game sends as a character loads and marks nothing as new. */
+static void refresh(int what)
+{
+    static const struct { void *data; int32_t num, max; } none;
+    for (int i = 0; i < N_PLAYERS; i++)
+        if (alive(&progress[i])) ((void (*)(char *, const void *, _Bool))found[what].at)(progress[i].at, &none, 1);
+}
+
 static char status[4096]; /* where to say how many players are connected, as a full path */
 static int can_count;
 
@@ -403,8 +434,15 @@ static void count_players(void)
 }
 
 static struct stamp seen;
-static int can_redraw;
+static int can_redraw, can_refresh;
 static int changed; /* the file has news, or could not be read yet */
+
+/* Is it a rule that a menu shows? F_BUILDINGS, F_RECIPES or 0. */
+static int menu_of(int rule)
+{
+    return !strcmp(known[rule], "Progression.AllBuildingPiecesUnlocked") ? F_BUILDINGS :
+           !strcmp(known[rule], "Progression.AllCraftingRecipesUnlocked") ? F_RECIPES : 0;
+}
 
 /* Runs in place of UEngine::TickDeferredCommands(), once a frame on the game thread. */
 static void tick(void *engine)
@@ -412,6 +450,7 @@ static void tick(void *engine)
     static int64_t next;
     static const char *told;
     static int redraws; /* 3: a rule just changed, 2: nudge, 1: put back. The rule gets a second's start */
+    static int buildings, recipes; /* seconds until those menus are refreshed; 0: no need */
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
     int64_t ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
@@ -420,6 +459,8 @@ static void tick(void *engine)
         next = ms + 1000;
         if (can_count) count_players();
         if (redraws && --redraws) redraw(redraws == 1);
+        if (buildings && !--buildings) refresh(F_BUILDINGS);
+        if (recipes && !--recipes) refresh(F_RECIPES);
         if (!same(now, seen)) {
             seen = now;
             changed = 1; /* read it once it has been still for a second: it may be half written */
@@ -430,13 +471,18 @@ static void tick(void *engine)
             if (!err) {
                 float had[N_KNOWN];
                 char had_asked[N_KNOWN];
-                int differs = 0;
+                int differs = 0, menus[2] = { 0, 0 };
                 memcpy(had, value, sizeof had);
                 memcpy(had_asked, asked, sizeof had_asked);
                 changed = 0;
                 told = 0;
                 use_rules();
-                for (int i = 0; i < N_KNOWN; i++) differs |= asked[i] != had_asked[i] || (asked[i] && value[i] != had[i]);
+                for (int i = 0; i < N_KNOWN; i++) {
+                    if (asked[i] == had_asked[i] && (!asked[i] || value[i] == had[i])) continue;
+                    differs = 1;
+                    menus[0] |= menu_of(i) == F_BUILDINGS;
+                    menus[1] |= menu_of(i) == F_RECIPES;
+                }
                 if (differs && alive(&current)) {
                     SAY("the rules file changed\n");
                     ((void (*)(char *))found[F_COPY].at)(current.at);
@@ -444,6 +490,8 @@ static void tick(void *engine)
                         if (redraws == 2) redraw(1); /* never lose the load to go back to */
                         redraws = 3;
                     }
+                    if (can_refresh && menus[0]) buildings = 2;
+                    if (can_refresh && menus[1]) recipes = 2;
                 } else if (differs) SAY("the rules file changed, for the next world that starts\n");
             }
         }
@@ -615,6 +663,17 @@ static const char *install_live(const struct image *im)
     can_redraw = begin && point_at_stub(begin, 2);
     if (!can_redraw) SAY("note: a changed carry limit shows on a player's screen once their load changes\n");
 
+    /* The menus. Both messages are only called, so their openings must match: push rbp, r15, r14,
+     * rbx; sub rsp,0x28; mov ebp,edx (the flag); mov rbx,rdi; xorps xmm0,xmm0 */
+    static const unsigned char send[] = { 0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x89, 0xd5, 0x48, 0x89, 0xfb, 0x0f, 0x57, 0xc0 };
+    begin = 0;
+    if (in_code(F_PROGRESS, im, 8192) && in_code(F_BASE_BEGIN, im, 65536) && in_code(F_BUILDINGS, im, 1024) && in_code(F_RECIPES, im, 1024) &&
+        found[F_BUILDINGS].end - found[F_BUILDINGS].at > sizeof send && !memcmp((void *)found[F_BUILDINGS].at, send, sizeof send) &&
+        found[F_RECIPES].end - found[F_RECIPES].at > sizeof send && !memcmp((void *)found[F_RECIPES].at, send, sizeof send))
+        begin = only_call(F_PROGRESS, F_BASE_BEGIN);
+    can_refresh = begin && point_at_stub(begin, 3);
+    if (!can_refresh) SAY("note: unlocked building pieces and recipes show in a player's menu once they join again\n");
+
     /* The count is only called, so its opening must match: push rax; mov rsi,rdi;
      * mov rdi,[GEngine]; mov edx,1; call GetWorldFromContextObject; test rax,rax */
     static const unsigned char count1[] = { 0x50, 0x48, 0x89, 0xfe, 0x48, 0x8b, 0x3d };
@@ -670,6 +729,7 @@ static const char *install(const char *sym)
     write_stub(0, (uintptr_t)apply);
     write_stub(1, (uintptr_t)tick);
     write_stub(2, (uintptr_t)player_begins);
+    write_stub(3, (uintptr_t)progress_begins);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     not_live = *file || *status ? install_live(&im) : "no rules file was named";
