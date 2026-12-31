@@ -66,9 +66,11 @@ anybody, so never let players near it.
   `v=1`, `action=`, `target=<player id>`, `text=` (messages only, hex like a name, no control characters),
   `expires=` (seconds since 1970), `end`. Actions: `kick` (the game keeps them out for a minute), `ban`,
   `unban`, `admin`, `unadmin` and `message`, a line in the chat from "Server", to everybody when the
-  target is empty. The file is deleted before anything is done, so an order is done once or not at all.
-- The answer is `results/r_<the same>.json`: `{"id":"r_...","ok":true,"code":"done"}`. It goes after 10
-  minutes. The game never kicks the owner of the server, and the library does not ban them: `owner`.
+  target is empty. The file is deleted before anything is done, so an order is done once or not at all. The oldest goes
+  first, one a second; after a kick or a ban the next waits up to 6 seconds for the player to leave.
+- The answer is `results/r_<the same>.json`: `{"id":"r_...","ok":true,"code":"done"}`; `unsure` means it was tried and the
+  library could not see whether it worked. A stop of the server in the middle leaves none. Answers are deleted after about 10
+  minutes, while the server runs. The game never kicks the owner of the server, and the library does not ban them: `owner`.
 
 The range is the game's own, from its Custom world menu. "Normal" is the value in a
 Normal world. All names start with `Difficulty.`, apart from the one of our own below.

@@ -18,7 +18,7 @@
  * COUNT. MAISERVER_DW_STATUS_FILE=WorldRules.status.json names a file that says how many
  * players are connected, {"players":2}, by the game's own count. It is there only while
  * a world runs and the count is known: no file means unknown, never nobody. Without the
- * variable nothing is written to disk.
+ * variable there is no such file.
  *
  * HOW. The server ships a symbol file naming its functions. We find
  *   USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()
@@ -986,14 +986,22 @@ static int id_text(void **id, char out[ID_MAX + 1])
     return ok;
 }
 
-/* The entry of a map with this id, or 0. */
-static struct user *find_user(const struct map *m, const char *id)
+/* Is this id in the map? 1 yes, and its entry in *found_it; 0 no; -1 we cannot tell: a map or an
+ * id that is not as we know it. "Cannot tell" must never pass for "no". */
+static int find_user(const struct map *m, const char *id, struct user **found_it)
 {
     char is[ID_MAX + 1];
     struct user *u;
-    if (map_ok(m)) for (int i = 0; (u = next_user(m, &i));)
-        if (!(u->key.kind & 255) && id_text(u->key.id, is) && !strcmp(is, id)) return u;
-    return 0;
+    int odd = !map_ok(m);
+    *found_it = 0;
+    if (!odd) for (int i = 0; (u = next_user(m, &i));) {
+        if ((u->key.kind & 255) || !id_text(u->key.id, is)) odd = 1;
+        else if (!strcmp(is, id)) {
+            *found_it = u;
+            return 1;
+        }
+    }
+    return odd ? -1 : 0;
 }
 
 /* The same id in the other shape the game takes it in. It lives as long as the entry. */
@@ -1118,12 +1126,23 @@ struct order { char file[24]; int action; char id[ID_MAX + 1]; uint16_t text[512
 enum { KICK, BAN, UNBAN, ADMIN_ON, ADMIN_OFF, MESSAGE, N_ACTIONS };
 static const char *const actions[N_ACTIONS] = { "kick", "ban", "unban", "admin", "unadmin", "message" };
 
+static char unsent[128], unsent_name[64]; /* an answer still to be written */
+
+static void send_answer(void)
+{
+    static int failed;
+    int ok = put(unsent_name, unsent, strlen(unsent));
+    if (ok) *unsent = 0;
+    if (!ok && !failed) SAY("an answer cannot be written, trying on\n");
+    failed = !ok;
+}
+
+/* At most one in a second, and none while another is unsent: see `players`. */
 static void answer(const struct order *o, int ok, const char *code)
 {
-    char name[64], line[128];
-    snprintf(name, sizeof name, "results/%s.json", o->file);
-    int len = snprintf(line, sizeof line, "{\"id\":\"%s\",\"ok\":%s,\"code\":\"%s\"}\n", o->file, ok ? "true" : "false", code);
-    if (!put(name, line, (size_t)len)) SAY("an answer cannot be written\n");
+    snprintf(unsent_name, sizeof unsent_name, "results/%s.json", o->file);
+    snprintf(unsent, sizeof unsent, "{\"id\":\"%s\",\"ok\":%s,\"code\":\"%s\"}\n", o->file, ok ? "true" : "false", code);
+    send_answer();
 }
 
 /* The value of the line "key=..." at *s, which is then the next line; 0 if it is another. */
@@ -1170,32 +1189,40 @@ static int our_name(const char *name, const char *end)
     return !strncmp(name, "r_", 2) && strspn(name + 2, "0123456789abcdef") == 16 && !strcmp(name + 18, end);
 }
 
-/* Takes the next request there is. It is deleted before anything is done with it: an order is
- * carried out once or not at all. */
+/* Takes the oldest request there is, so that they are done in the order they were written. It is
+ * deleted before anything is done with it: an order is carried out once or not at all. One that
+ * cannot be used is answered here, and the next has its turn a second later. */
 static int next_order(struct order *o)
 {
-    char path[4096], s[4096];
+    char path[4096], s[4096], name[32] = "";
+    struct stat st, first = { 0 };
     snprintf(path, sizeof path, "%s/requests", folder);
     DIR *d = opendir(path);
     int got = 0;
     if (!d) return 0;
-    for (struct dirent *e; !got && (e = readdir(d));) {
-        struct stat st;
-        if (!our_name(e->d_name, ".req")) continue;
-        int fd = openat(dirfd(d), e->d_name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
-        if (fd < 0) continue;
-        ssize_t len = fstat(fd, &st) || !S_ISREG(st.st_mode) ? -1 : read(fd, s, sizeof s - 1);
-        close(fd);
-        if (len < 0) continue;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!our_name(e->d_name, ".req") || fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
+        if (*name && (st.st_mtim.tv_sec > first.st_mtim.tv_sec ||
+                      (st.st_mtim.tv_sec == first.st_mtim.tv_sec && st.st_mtim.tv_nsec >= first.st_mtim.tv_nsec))) continue;
+        first = st;
+        memcpy(name, e->d_name, sizeof "r_0123456789abcdef.req");
+    }
+    if (*name) {
+        int fd = openat(dirfd(d), name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+        ssize_t len = fd < 0 ? 0 : read(fd, s, sizeof s - 1);
+        if (fd >= 0) close(fd);
+        if (len < 0) len = 0;
         s[len] = 0;
         int whole = strlen(s) == (size_t)len && len > 4 && !strcmp(s + len - 4, "end\n");
-        if (!whole && time(0) - st.st_mtime < 5) continue; /* still being written */
-        if (unlinkat(dirfd(d), e->d_name, 0)) continue;
-        memset(o, 0, sizeof *o);
-        memcpy(o->file, e->d_name, 18);
-        if (!whole || !read_order(s, o)) answer(o, 0, "invalid");
-        else if (time(0) > o->until) answer(o, 0, "expired");
-        else got = 1;
+        time_t age = time(0) - first.st_mtime;
+        /* One still being written gets 5 seconds, and those behind it wait. */
+        if ((whole || age < 0 || age >= 5) && !unlinkat(dirfd(d), name, 0)) {
+            memset(o, 0, sizeof *o);
+            memcpy(o->file, name, 18);
+            if (!whole || !read_order(s, o)) answer(o, 0, "invalid");
+            else if (time(0) > o->until) answer(o, 0, "expired");
+            else got = 1;
+        }
     }
     closedir(d);
     return got;
@@ -1223,24 +1250,25 @@ static int say(const struct order *o, const char *controller)
 static const char *carry_out(const struct order *o, char *s, int *wait)
 {
     const struct map *online = (const struct map *)(s + ONLINE_AT), *banned = (const struct map *)(s + BANNED_AT);
+    struct user *u;
     if (o->action == UNBAN) {
-        struct user *u = find_user(banned, o->id);
-        if (!u) return "not_banned";
+        int is = find_user(banned, o->id, &u);
+        if (is <= 0) return is ? "not_ready" : "not_banned";
         with_user(F_UNBAN, s, u);
-        return find_user(banned, o->id) ? "still_listed" : 0;
+        is = find_user(banned, o->id, &u);
+        return is > 0 ? "still_listed" : is ? "unsure" : 0;
     }
-    if (o->action == MESSAGE && !can_chat) return "off";
+    if (o->action == MESSAGE && !can_chat) return "no_chat";
     if (o->action == MESSAGE && !*o->id) return say(o, 0) ? 0 : "not_connected";
-    struct user *u = find_user(online, o->id);
-    if (!u) return "not_connected";
+    int on = find_user(online, o->id, &u);
+    if (on <= 0) return on ? "not_ready" : "not_connected";
     struct net_id n = net_id(u);
     char *game = ((char *(*)(const char *))found[F_GAME].at)(current.at);
     char *world = game ? ((char *(*)(char *))found[F_WORLD].at)(game) : 0;
     if (!world) return "failed";
-    if (o->action == MESSAGE) {
-        char *controller = ((char *(*)(char *, const struct net_id *))found[F_CONTROLLER].at)(world, &n);
-        return controller && say(o, controller) ? 0 : "not_connected";
-    }
+    char *controller = ((char *(*)(char *, const struct net_id *))found[F_CONTROLLER].at)(world, &n);
+    if (!controller) return "not_connected"; /* and the game would not save a ban */
+    if (o->action == MESSAGE) return say(o, controller) ? 0 : "not_connected";
     int may = rights(u);
     if (may < 0) return "failed";
     if (may & OWNER) return "owner"; /* the game itself never kicks them */
@@ -1253,7 +1281,8 @@ static const char *carry_out(const struct order *o, char *s, int *wait)
     if (o->action == BAN) {
         with_user(F_BAN, s, u);
         *wait = 1;
-        return find_user(banned, o->id) ? 0 : "failed";
+        on = find_user(banned, o->id, &u);
+        return on > 0 ? 0 : on ? "unsure" : "failed";
     }
     int want = o->action == ADMIN_ON ? may | ADMIN : may & ~ADMIN;
     char *state = ((char *(*)(char *, const struct net_id *))found[F_STATE].at)(world, &n);
@@ -1276,27 +1305,30 @@ static void sweep(void)
     closedir(d);
 }
 
-/* Each second: the list, then one order. */
+/* Each second: one order, then the list. */
 static void players(void)
 {
     static struct order o;
     static int waits, ticks; /* seconds left for a player to leave */
     char *s = session();
-    if (waits) {
-        int on = s && find_user((const struct map *)(s + ONLINE_AT), o.id);
-        if (!on || !--waits) {
-            answer(&o, !on || o.action == BAN, !on ? "done" : o.action == BAN ? "banned_still_on" : "still_on");
-            waits = 0;
-        }
+    if (*unsent) send_answer(); /* before anything new */
+    else if (waits) {
+        struct user *u;
+        int on = s ? find_user((const struct map *)(s + ONLINE_AT), o.id, &u) : -1;
+        waits--;
+        if (!on) answer(&o, 1, "done");
+        else if (!waits && o.action == BAN) answer(&o, 1, on < 0 ? "done" : "banned_still_on"); /* the ban itself was seen */
+        else if (!waits) answer(&o, 0, on < 0 ? "unsure" : "still_on");
+        if (!on) waits = 0;
     } else if (next_order(&o)) {
         int wait = 0;
-        const char *no = s ? carry_out(&o, s, &wait) : "off";
+        const char *no = s ? carry_out(&o, s, &wait) : "not_ready";
         if (no || !wait) answer(&o, !no, no ? no : "done");
         else waits = 6;
         s = session(); /* it may have changed the world */
     }
     write_list(s);
-    if (!(ticks++ % 300)) sweep();
+    if (!(ticks++ % 60)) sweep();
 }
 
 /* The parts for the players, each only called, so each must open as we know it, and use the
@@ -1435,6 +1467,7 @@ static int make_folders(void)
     for (int i = 0; i < 3; i++) {
         snprintf(path, sizeof path, "%s%s", folder, parts[i]);
         if ((mkdir(path, 0700) && errno != EEXIST) || lstat(path, &st) || !S_ISDIR(st.st_mode)) return 0;
+        if (st.st_mode & 077) chmod(path, 0700);
     }
     snprintf(path, sizeof path, "%s/status", folder);
     return !unlink(path) || errno == ENOENT;
