@@ -179,7 +179,7 @@ static uint32_t build;
  * rest for the players. */
 enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, F_SPREAD, F_SINGLE, F_STABILITY, F_STABILITY_TICK, F_UPDATE,
        F_GAME, F_SUBSYSTEM, F_MATCHER, F_LOGIN, F_BANNED, F_BY_NAME, F_KICK, F_BAN, F_UNBAN, F_ID_TEXT, F_FREE,
-       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_CHAT, F_CHAT_BEGIN, N_FUNCS };
+       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_TEXT, F_NOTICE, N_FUNCS };
 #define USER "TSharedRef<FOnlineUser const, (ESPMode)1>"
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
@@ -218,8 +218,8 @@ static const char *const func[N_FUNCS] = {
     "UPrivilegeFunctionLibrary::FindPlayerStateByUniqueId(UWorld const&, FUniqueNetIdRepl const&)",
     "UGameInstance::GetWorld() const",
     "GetPlayerControllerFromNetId(UWorld*, FUniqueNetIdRepl const&)",
-    "UPlayerChatComponent::Client_ReceiveChatMessage(FChatMessageData const&)",
-    "UPlayerChatComponent::BeginPlay()",
+    "FText::FromString(FString&&)",
+    "ADominionPlayerController::Client_DisplayTextNotification(FGameplayTag const&, FText const&)",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -917,21 +917,7 @@ struct kicked { struct shared who; double until; };
 _Static_assert(sizeof(struct user) == 0x38 && offsetof(struct user, who) == 0x20 && sizeof(struct net_id) == 0x30 && offsetof(struct map, n_bits) == 0x28, "layout");
 
 static char folder[3900]; /* where the list, the requests and the answers are, as a full path */
-static int can_chat;
-static struct held chat[N_PLAYERS]; /* each player's chat component */
-#define CHAT_OWNER_AT 0xa8 /* the player's controller, inside it */
-
-/* Runs in place of UActorComponent::BeginPlay() when a player's chat component starts. */
-static void chat_begins(char *component)
-{
-    int k = -1;
-    for (int i = 0; i < N_PLAYERS; i++) {
-        if (chat[i].at == component) chat[i].at = 0;
-        if (k < 0 && !alive(&chat[i])) k = i;
-    }
-    if (k >= 0) hold(&chat[k], component);
-    ((void (*)(char *))found[F_BASE_BEGIN].at)(component);
-}
+static int can_say; /* messages work on this build */
 
 static void free_string(struct string *s)
 {
@@ -1051,6 +1037,7 @@ static int put(const char *name, const char *data, size_t len)
     snprintf(to, sizeof to, "%s/%s", folder, name);
     snprintf(fresh, sizeof fresh, "%s.new", to);
     int fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return 0; /* errno says why */
     int ok = fd >= 0 && write(fd, data, len) == (ssize_t)len;
     if (fd >= 0 && close(fd)) ok = 0;
     if (ok && !rename(fresh, to)) return 1;
@@ -1097,7 +1084,7 @@ static void write_list(const char *s)
         run = ((uint64_t)t.tv_sec << 30 ^ (uint64_t)t.tv_nsec) | 1;
     }
     if (s) {
-        head = (size_t)sprintf(list, "v=1\nat=%lld\nrun=%016llx\ncan=%s\nlist\n", (long long)now, (unsigned long long)run, can_chat ? "message" : "-");
+        head = (size_t)sprintf(list, "v=1\nat=%lld\nrun=%016llx\ncan=%s\nlist\n", (long long)now, (unsigned long long)run, can_say ? "message" : "-");
         len = add_users(head, (const struct map *)(s + ONLINE_AT), 'p');
         if (len) len = add_users(len, (const struct map *)(s + BANNED_AT), 'b');
     }
@@ -1132,6 +1119,11 @@ static void send_answer(void)
 {
     static int failed;
     int ok = put(unsent_name, unsent, strlen(unsent));
+    if (!ok && errno == ENOENT) { /* somebody tidied the folder up */
+        char path[4096];
+        snprintf(path, sizeof path, "%s/results", folder);
+        ok = !mkdir(path, 0700) && put(unsent_name, unsent, strlen(unsent));
+    }
     if (ok) *unsent = 0;
     if (!ok && !failed) SAY("an answer cannot be written, trying on\n");
     failed = !ok;
@@ -1228,22 +1220,36 @@ static int next_order(struct order *o)
     return got;
 }
 
-/* A line in the game's chat, for one player's screen or everybody's. How many it went to. */
-static int say(const struct order *o, const char *controller)
+/* Which kind matters: the ones for a player joining or leaving show nothing for a text of ours. This
+ * one does, and stays longer than the others that do (seen on 5.6.1-271820). */
+#define NOTICE "UI.Notification.FTUE.Tutorial.Basic.Long"
+
+/* A notice on a player's screen, as the game shows its own. Not the chat: a player's game shows a
+ * line there only from a character it knows, so ours would have to pose as a player. */
+static int show(const struct order *o, char *controller)
 {
-    static uint16_t from[] = { 'S', 'e', 'r', 'v', 'e', 'r', 0 };
-    struct { struct net_id a, b; struct string from; uint32_t kind, colour; struct string text; } m = { 0 }; /* FChatMessageData */
-    _Static_assert(sizeof m == 0x88, "layout");
-    m.from = (struct string){ from, 7, 7 };
-    m.colour = ~0u;
-    m.text = (struct string){ (uint16_t *)o->text, o->len, o->len };
-    int n = 0;
-    for (int i = 0; i < N_PLAYERS; i++) {
-        if (!alive(&chat[i]) || (controller && *(char **)(chat[i].at + CHAT_OWNER_AT) != controller)) continue;
-        ((void (*)(char *, const void *))found[F_CHAT].at)(chat[i].at, &m); /* takes a copy */
-        n++;
-    }
-    return n;
+    static const char name[] = NOTICE;
+    uint16_t wide[sizeof name];
+    uint32_t tag[2] = { 0, 0 };
+    struct { void **data; uint32_t flags; } text = { 0, 0 }; /* FText */
+    size_t size = (size_t)o->len * sizeof *o->text;
+    for (size_t i = 0; i < sizeof name; i++) wide[i] = (unsigned char)name[i];
+    ((void (*)(uint32_t *, const uint16_t *, int))found[F_FNAME].at)(tag, wide, 0 /* FNAME_Find */);
+    if (!tag[0]) return 0;
+    struct string s = { ((void *(*)(void *, unsigned long, unsigned))found[F_REALLOC].at)(0, size, 0), o->len, o->len };
+    if (!s.data) return 0;
+    memcpy(s.data, o->text, size);
+    ((void (*)(void *, struct string *))found[F_TEXT].at)(&text, &s); /* takes the string over */
+    free_string(&s);
+    ((void (*)(char *, const uint32_t *, const void *))found[F_NOTICE].at)(controller, tag, &text);
+    if (text.data) ((void (***)(void *))text.data)[0][3](text.data); /* one user less */
+    return 1;
+}
+
+static char *controller_of(char *world, const struct user *u)
+{
+    struct net_id n = net_id(u);
+    return ((char *(*)(char *, const struct net_id *))found[F_CONTROLLER].at)(world, &n);
 }
 
 /* Does what it says, or says why not. With *wait set, the player still has to be seen leaving. */
@@ -1258,17 +1264,25 @@ static const char *carry_out(const struct order *o, char *s, int *wait)
         is = find_user(banned, o->id, &u);
         return is > 0 ? "still_listed" : is ? "unsure" : 0;
     }
-    if (o->action == MESSAGE && !can_chat) return "no_chat";
-    if (o->action == MESSAGE && !*o->id) return say(o, 0) ? 0 : "not_connected";
+    char *game = ((char *(*)(const char *))found[F_GAME].at)(current.at);
+    char *world = game ? ((char *(*)(char *))found[F_WORLD].at)(game) : 0;
+    if (!world) return "not_ready";
+    if (o->action == MESSAGE && !can_say) return "no_chat";
+    if (o->action == MESSAGE && !*o->id) {
+        int shown = 0;
+        if (!map_ok(online)) return "not_ready";
+        for (int i = 0; (u = next_user(online, &i));) {
+            char *to = controller_of(world, u);
+            shown += to && show(o, to);
+        }
+        return shown ? 0 : "not_connected";
+    }
     int on = find_user(online, o->id, &u);
     if (on <= 0) return on ? "not_ready" : "not_connected";
     struct net_id n = net_id(u);
-    char *game = ((char *(*)(const char *))found[F_GAME].at)(current.at);
-    char *world = game ? ((char *(*)(char *))found[F_WORLD].at)(game) : 0;
-    if (!world) return "failed";
-    char *controller = ((char *(*)(char *, const struct net_id *))found[F_CONTROLLER].at)(world, &n);
+    char *controller = controller_of(world, u);
     if (!controller) return "not_connected"; /* and the game would not save a ban */
-    if (o->action == MESSAGE) return say(o, controller) ? 0 : "not_connected";
+    if (o->action == MESSAGE) return show(o, controller) ? 0 : "failed";
     int may = rights(u);
     if (may < 0) return "failed";
     if (may & OWNER) return "owner"; /* the game itself never kicks them */
@@ -1373,16 +1387,15 @@ static int install_players(const struct image *im)
         if (!in_code(uses[i].f, im, 65536) ||
             !memmem((void *)found[uses[i].f].at, found[uses[i].f].end - found[uses[i].f].at, uses[i].has, (size_t)uses[i].n)) return 0;
 
-    /* The chat may be missing on its own. What it copies: the text at 0x78, its length at 0x80. */
-    static const unsigned char copy[] = { 0x4d, 0x8b, 0x77, 0x78, 0x4d, 0x63, 0xbf, 0x80, 0, 0, 0 };
-    static const unsigned char owner[] = { 0x4c, 0x8b, 0xb3, CHAT_OWNER_AT, 0, 0, 0 }; /* mov r14,[rbx+0xa8] */
-    unsigned char *begin = 0;
-    if (in_code(F_CHAT, im, 4096) && in_code(F_CHAT_BEGIN, im, 8192) && in_code(F_BASE_BEGIN, im, 65536) &&
-        memmem((void *)found[F_CHAT].at, found[F_CHAT].end - found[F_CHAT].at, copy, sizeof copy) &&
-        memmem((void *)found[F_CHAT_BEGIN].at, found[F_CHAT_BEGIN].end - found[F_CHAT_BEGIN].at, owner, sizeof owner))
-        begin = only_call(F_CHAT_BEGIN, F_BASE_BEGIN);
-    can_chat = begin && point_at_stub(begin, 6);
-    if (!can_chat) SAY("note: messages to players do not work on this game build\n");
+    /* Messages may be missing on their own. Both open: ...; mov rbx,rdi, and then their own way. */
+    static const unsigned char text[] = { 0x55, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x8b, 0x6e, 0x08, 0x83, 0xfd, 0x01 };
+    static const unsigned char notice[] = { 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x20, 0x49, 0x89, 0xd6, 0x49, 0x89, 0xf7, 0x48, 0x89, 0xfb, 0x48, 0xc7, 0x44, 0x24, 0x08 };
+    static const unsigned char release[] = { 0xff, 0x50, 0x18 }; /* call [rax+0x18]: a text has one user less */
+    can_say = in_code(F_TEXT, im, 4096) && in_code(F_NOTICE, im, 4096) &&
+              found[F_TEXT].end - found[F_TEXT].at > sizeof text && !memcmp((void *)found[F_TEXT].at, text, sizeof text) &&
+              found[F_NOTICE].end - found[F_NOTICE].at > sizeof notice && !memcmp((void *)found[F_NOTICE].at, notice, sizeof notice) &&
+              memmem((void *)found[F_NOTICE].at, found[F_NOTICE].end - found[F_NOTICE].at, release, sizeof release);
+    if (!can_say) SAY("note: messages to players do not work on this game build\n");
     return 1;
 }
 
@@ -1430,7 +1443,6 @@ static const char *install(const char *sym)
     write_stub(1, (uintptr_t)tick);
     write_stub(2, (uintptr_t)player_begins);
     write_stub(3, (uintptr_t)progress_begins);
-    write_stub(6, (uintptr_t)chat_begins);
     reach_loss = (float *)(stubs + 4096); /* this page stays writable */
     write_loss_stub(4, 1);
     write_loss_stub(5, 2);

@@ -58,14 +58,14 @@ anybody, so never let players near it.
 
 - `status` is there while the game answers, and is written when it changes and every 10 seconds.
   It holds `v=1`, `at=` (seconds since 1970), `run=` (another at each start), `can=message` (or
-  `can=-` where chat does not work), `list`, then `p <rights> <player id> <name>` for each player
+  `can=-` where messages do not work), `list`, then `p <rights> <player id> <name>` for each player
   who is on and `b <player id> <name>` for each who is banned (the first 1000), then `end`. Rights add up Admin 1,
   Build 2, OpenChests 4, Chat 8 and Owner 128; -1 is unknown. A name is the four hex digits of each of its
   first 64 UTF-16 units, or `-`. After a stop the last file stays until the next start: go by `at`.
 - An order is a file `requests/r_<16 hex digits>.req` with these lines and nothing else:
   `v=1`, `action=`, `target=<player id>`, `text=` (messages only, hex like a name, no control characters),
   `expires=` (seconds since 1970), `end`. Actions: `kick` (the game keeps them out for a minute), `ban`,
-  `unban`, `admin`, `unadmin` and `message`, a line in the chat from "Server", to everybody when the
+  `unban`, `admin`, `unadmin` and `message`, a notice across the middle of the screen, to everybody when the
   target is empty. The file is deleted before anything is done, so an order is done once or not at all. The oldest goes
   first, one a second; after a kick or a ban the next waits up to 6 seconds for the player to leave.
 - The answer is `results/r_<the same>.json`: `{"id":"r_...","ok":true,"code":"done"}`; `unsure` means it was tried and the
@@ -142,7 +142,11 @@ part for live changes is affected, it says `changes apply at the next start`.
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
 - 0.7.0: players. On a server with nobody on: the empty list, a ban loaded by the game and lifted,
-  and orders for somebody who is not there.
+  and orders for somebody who is not there. With a real player on: their row and rights; admin on
+  and off at once, and kept when they rejoin; a kick (refused after 50 seconds, let in after two
+  minutes); a ban that also held after a restart, and lifted; messages, seen on their screen. The
+  game says "kicked" to a banned player as they are thrown out, and "banned" when they try to join.
+  Not seen: what an admin can do in the game.
 - 0.6.1: a rules file that is UTF-16 or has NUL (0x00) bytes in it counts as one that cannot be
   read, so it no longer lowers the building reach at a start. An empty file still does.
 - 0.6.0: building reach. Confirmed by a player on a live server.
