@@ -348,9 +348,9 @@ static const char *read_file(void)
     return 0;
 }
 
-/* The rules from the environment, then the file's, which win. For the reach: once it has been
- * settled at the start, by the first file we can read, only a line in the file that we can use
- * changes it. Anything else leaves it as it is, unknown included. */
+/* The rules from the environment, then the file's, which win. For the reach: the first call, at
+ * the start, settles it. After that only a line in the file that we can use changes it. Anything
+ * else leaves it as it is, unknown included. */
 static void use_rules(int readable)
 {
     static int settled;
@@ -370,7 +370,7 @@ static void use_rules(int readable)
         if (reach_unknown || reach > 1)
             SAY("the building reach stays %s until the file gives a number, or the next start\n", reach_unknown ? "unknown" : "as it is");
     } else reach_unknown = !readable || reach_line < 0 || env_line < 0;
-    settled |= readable;
+    settled = 1;
 }
 
 /* Is it still the object we saw? Read through the kernel, which answers "no" where
@@ -948,7 +948,8 @@ __attribute__((constructor)) static void start(void)
     full_path("MAISERVER_DW_STATUS_FILE", status, sizeof status);
     if (*status) unlink(status); /* the last run's count, whatever happens from here */
     seen = stamp();
-    const char *bad = read_file();
+    const char *named = getenv("MAISERVER_DW_RULES_FILE");
+    const char *bad = named && *named && !*file ? "cannot be found" : read_file();
     if (bad) SAY("the rules file %s\n", bad);
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = !!bad; /* keep trying */
