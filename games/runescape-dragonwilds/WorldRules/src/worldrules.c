@@ -1037,9 +1037,14 @@ static int put(const char *name, const char *data, size_t len)
     snprintf(to, sizeof to, "%s/%s", folder, name);
     snprintf(fresh, sizeof fresh, "%s.new", to);
     int fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return 0; /* errno says why */
-    int ok = fd >= 0 && write(fd, data, len) == (ssize_t)len;
-    if (fd >= 0 && close(fd)) ok = 0;
+    if (fd < 0) {
+        int why = errno;
+        unlink(fresh); /* a link, or a file we may not write: gone, so the next try works */
+        errno = why;
+        return 0;
+    }
+    int ok = write(fd, data, len) == (ssize_t)len;
+    if (close(fd)) ok = 0;
     if (ok && !rename(fresh, to)) return 1;
     unlink(fresh);
     return 0;
@@ -1269,13 +1274,17 @@ static const char *carry_out(const struct order *o, char *s, int *wait)
     if (!world) return "not_ready";
     if (o->action == MESSAGE && !can_say) return "no_chat";
     if (o->action == MESSAGE && !*o->id) {
-        int shown = 0;
+        int on = 0, shown = 0;
+        char id[ID_MAX + 1];
         if (!map_ok(online)) return "not_ready";
         for (int i = 0; (u = next_user(online, &i));) {
+            if ((u->key.kind & 255) || !id_text(u->key.id, id)) continue; /* not an id we may hand on */
             char *to = controller_of(world, u);
-            shown += to && show(o, to);
+            if (!to) continue;
+            on++;
+            shown += show(o, to);
         }
-        return shown ? 0 : "not_connected";
+        return shown ? 0 : on ? "failed" : "not_connected";
     }
     int on = find_user(online, o->id, &u);
     if (on <= 0) return on ? "not_ready" : "not_connected";
