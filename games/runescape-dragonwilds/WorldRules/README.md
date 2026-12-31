@@ -118,7 +118,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
-- 0.6.0: building reach. Not yet confirmed by a player.
+- 0.6.0: building reach. Confirmed by a player on a live server.
 - 0.5.0 (31 December): both rules switched while an empty server ran, and with a real player on:
   their build and crafting menus changed by themselves.
 - 0.4.0: the status file on an empty server (0), and with one real player on (1).
