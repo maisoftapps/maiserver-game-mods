@@ -40,7 +40,8 @@
  *
  * MENUS. A player's build and recipe menus ask for the two "all unlocked" rules only when
  * something is unlocked. So two seconds after one of these changed we send each player the
- * game's own message for that, with nothing in it. See `refresh`.
+ * game's own message for that, with nothing in it. Building as a whole has a lock of its own,
+ * which the game opens for that rule only as a player joins: we open it then too. See `refresh`.
  *
  * Finding code through the symbol file, and refusing on any mismatch, follows
  * dragonwilds-netspeed by jordanarldt (MIT). See THIRD_PARTY.md.
@@ -152,8 +153,8 @@ static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
 /* From F_PROPS on they are for changing rules live only; then three for the
- * players' screens, one for the count and three for their menus. */
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, N_FUNCS };
+ * players' screens, one for the count and four for their menus. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, N_FUNCS };
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
@@ -169,6 +170,7 @@ static const char *const func[N_FUNCS] = {
     "UProgressComponent::BeginPlay()",
     "UProgressComponent::Client_OnBuildingsUnlocked(TArray<FDominionDataAssetNetId, TSizedDefaultAllocator<32> > const&, bool)",
     "UProgressComponent::Client_OnRecipesUnlocked(TArray<FDominionDataAssetNetId, TSizedDefaultAllocator<32> > const&, bool)",
+    "UProgressComponent::FireOnBuildingModeUnlocked()",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -393,12 +395,16 @@ static void progress_begins(char *component)
 }
 
 /* Tells every player's game that `what` was unlocked, F_BUILDINGS or F_RECIPES: an empty list,
- * and "loaded, not earned", which the game sends as a character loads and marks nothing as new. */
-static void refresh(int what)
+ * and "loaded, not earned", which the game sends as a character loads and marks nothing as new. With
+ * `open` it first unlocks building as such, which does nothing where it already is. */
+static void refresh(int what, int open)
 {
     static const struct { void *data; int32_t num, max; } none;
-    for (int i = 0; i < N_PLAYERS; i++)
-        if (alive(&progress[i])) ((void (*)(char *, const void *, _Bool))found[what].at)(progress[i].at, &none, 1);
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (!alive(&progress[i])) continue;
+        if (open) ((void (*)(char *))found[F_BUILD_MODE].at)(progress[i].at);
+        ((void (*)(char *, const void *, _Bool))found[what].at)(progress[i].at, &none, 1);
+    }
 }
 
 static char status[4096]; /* where to say how many players are connected, as a full path */
@@ -451,6 +457,7 @@ static void tick(void *engine)
     static const char *told;
     static int redraws; /* 3: a rule just changed, 2: nudge, 1: put back. The rule gets a second's start */
     static int buildings, recipes; /* seconds until those menus are refreshed; 0: no need */
+    static int build_on; /* the building rule was turned on, not off */
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
     int64_t ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
@@ -459,8 +466,8 @@ static void tick(void *engine)
         next = ms + 1000;
         if (can_count) count_players();
         if (redraws && --redraws) redraw(redraws == 1);
-        if (buildings && !--buildings) refresh(F_BUILDINGS);
-        if (recipes && !--recipes) refresh(F_RECIPES);
+        if (buildings && !--buildings) refresh(F_BUILDINGS, build_on);
+        if (recipes && !--recipes) refresh(F_RECIPES, 0);
         if (!same(now, seen)) {
             seen = now;
             changed = 1; /* read it once it has been still for a second: it may be half written */
@@ -480,7 +487,10 @@ static void tick(void *engine)
                 for (int i = 0; i < N_KNOWN; i++) {
                     if (asked[i] == had_asked[i] && (!asked[i] || value[i] == had[i])) continue;
                     differs = 1;
-                    menus[0] |= menu_of(i) == F_BUILDINGS;
+                    if (menu_of(i) == F_BUILDINGS) {
+                        menus[0] = 1;
+                        build_on = asked[i] && value[i] > 0;
+                    }
                     menus[1] |= menu_of(i) == F_RECIPES;
                 }
                 if (differs && alive(&current)) {
@@ -663,13 +673,17 @@ static const char *install_live(const struct image *im)
     can_redraw = begin && point_at_stub(begin, 2);
     if (!can_redraw) SAY("note: a changed carry limit shows on a player's screen once their load changes\n");
 
-    /* The menus. Both messages are only called, so their openings must match: push rbp, r15, r14,
-     * rbx; sub rsp,0x28; mov ebp,edx (the flag); mov rbx,rdi; xorps xmm0,xmm0 */
+    /* The menus. These three are only called, so their openings must match. The two messages: push
+     * rbp, r15, r14, rbx; sub rsp,0x28; mov ebp,edx (the flag); mov rbx,rdi; xorps xmm0,xmm0. The
+     * unlocking: push rbp, r15, r14, r12, rbx; sub rsp,0x10; cmp byte [rdi+0x930],0; je */
     static const unsigned char send[] = { 0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x89, 0xd5, 0x48, 0x89, 0xfb, 0x0f, 0x57, 0xc0 };
+    static const unsigned char unlock[] = { 0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x10, 0x80, 0xbf, 0x30, 0x09, 0, 0, 0, 0x74 };
     begin = 0;
     if (in_code(F_PROGRESS, im, 8192) && in_code(F_BASE_BEGIN, im, 65536) && in_code(F_BUILDINGS, im, 1024) && in_code(F_RECIPES, im, 1024) &&
         found[F_BUILDINGS].end - found[F_BUILDINGS].at > sizeof send && !memcmp((void *)found[F_BUILDINGS].at, send, sizeof send) &&
-        found[F_RECIPES].end - found[F_RECIPES].at > sizeof send && !memcmp((void *)found[F_RECIPES].at, send, sizeof send))
+        found[F_RECIPES].end - found[F_RECIPES].at > sizeof send && !memcmp((void *)found[F_RECIPES].at, send, sizeof send) &&
+        in_code(F_BUILD_MODE, im, 1024) && found[F_BUILD_MODE].end - found[F_BUILD_MODE].at > sizeof unlock &&
+        !memcmp((void *)found[F_BUILD_MODE].at, unlock, sizeof unlock))
         begin = only_call(F_PROGRESS, F_BASE_BEGIN);
     can_refresh = begin && point_at_stub(begin, 3);
     if (!can_refresh) SAY("note: unlocked building pieces and recipes show in a player's menu once they join again\n");
