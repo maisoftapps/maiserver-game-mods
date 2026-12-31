@@ -80,10 +80,14 @@ loses half as much, so roofs, floors and bridges carry about twice as far. Exist
 follow within seconds.
 
 - **Back up first, and turn it down with care.** What was built further out than the normal
-  reach falls when you lower the number, take the line out or start without the library.
-- If a game update moves this code, the library leaves weak buildings standing for as long as
-  the file asks for more than 1, and says so in the log. It can do so only while the function
-  that drops them can still be found.
+  reach falls when you lower the number, write `default`, or start without the line, the file
+  or the library.
+- While the server runs, a line that is wrong or gone does not lower it: the last number stays
+  until the next start.
+- If the file cannot be read at the start, its number cannot be used, or a game update moved
+  this code while the file asks for more than 1, the library freezes the strengths instead:
+  nothing falls, with or without support, and the log says so. If it cannot do even that, the
+  log says that buildings may fall.
 
 Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
 and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game
@@ -101,10 +105,11 @@ The log says what happened:
 ## Safe to remove
 
 It writes nothing to the save itself, and to disk only the status file, if you named one.
-What players do under a rule stays: XP, items, buildings, and the game's own note that a
+What players do under a rule stays: XP, items, buildings (within the normal reach), and the game's own note that a
 character has seen building unlocked. Start without it and the world has its
 normal rules again. If a game update changes something it relies on, it says
-`disabled` with the reason and the server runs as if it were not there. If only the
+`disabled` with the reason and the server runs as if it were not there, but for a building
+reach the file asks for: see there. If only the
 part for live changes is affected, it says `changes apply at the next start`.
 
 ## Tested
