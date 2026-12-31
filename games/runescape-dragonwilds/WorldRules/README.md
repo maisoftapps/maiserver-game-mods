@@ -119,8 +119,8 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
-- 0.6.1: a settings file that is UTF-16 or holds zero bytes counts as one that cannot be read, so
-  a damaged file no longer lowers the building reach at a start.
+- 0.6.1: a rules file that is UTF-16 or has NUL (0x00) bytes in it counts as one that cannot be
+  read, so it no longer lowers the building reach at a start. An empty file still does.
 - 0.6.0: building reach. Confirmed by a player on a live server.
 - 0.5.0 (31 December): both rules switched while an empty server ran, and with a real player on:
   their build and crafting menus changed by themselves.
