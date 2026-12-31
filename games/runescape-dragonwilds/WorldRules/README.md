@@ -86,8 +86,9 @@ follow within seconds.
   until the next start.
 - If the file cannot be read at the start, its number cannot be used, or a game update moved
   this code while the file asks for more than 1, the library freezes the strengths instead:
-  nothing falls, with or without support, and the log says so. If it cannot do even that, the
-  log says that buildings may fall.
+  nothing falls, with or without support, and the log says so. Build nothing until that is
+  solved: every new piece counts as fully supported, and can fall once the freeze is over. If
+  it cannot freeze them either, the log says that buildings may fall.
 
 Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
 and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game

@@ -162,7 +162,7 @@ static int n_rules;
 #define REACH "maiServer.BuildingReachScale"
 static float reach = 1; /* how many times further a building carries; 1 is the game's own */
 static int reach_line;  /* what we read of it: 1 a number or "default", -1 a line we cannot use, 0 nothing */
-static int reach_unknown; /* at the start, until the file can be read and its line used */
+static int reach_unknown; /* the file could not be read at the start, or its line not used */
 
 /* Game builds it was tested on, told apart by the size of their symbol file. */
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
@@ -348,10 +348,12 @@ static const char *read_file(void)
     return 0;
 }
 
-/* The rules from the environment, then the file's, which win. With `live` the world runs, and
- * the reach is not lowered for want of a line. */
-static void use_rules(int live)
+/* The rules from the environment, then the file's, which win. For the reach: once it has been
+ * settled at the start, by the first file we can read, only a line in the file that we can use
+ * changes it. Anything else leaves it as it is, unknown included. */
+static void use_rules(int readable)
 {
+    static int settled;
     const char *env = getenv("MAISERVER_DW_RULES");
     float had = reach;
     memset(asked, 0, sizeof asked);
@@ -359,24 +361,16 @@ static void use_rules(int live)
     reach = 1;
     reach_line = 0;
     if (env) read_rules(env);
-    float from_env = reach;
     int env_line = reach_line;
     reach_line = 0;
     read_rules(text);
-    if (reach_line == 1) {
-        reach_unknown = 0;
-        return;
-    }
-    if (!reach_line) { /* the file does not name it */
-        reach = from_env;
-        if (env_line == 1 || (!env_line && (!live || (reach_unknown && *text)))) {
-            reach_unknown = 0;
-            return;
-        }
-    }
-    reach = had;
-    if (!live) reach_unknown = 1;
-    if (live && !reach_unknown && reach > 1) SAY("the building reach stays at %g until the file gives another number, or the next start\n", (double)reach);
+    if (reach_line == 1) reach_unknown = 0;
+    else if (settled) {
+        reach = had;
+        if (reach_unknown || reach > 1)
+            SAY("the building reach stays %s until the file gives a number, or the next start\n", reach_unknown ? "unknown" : "as it is");
+    } else reach_unknown = !readable || reach_line < 0 || env_line < 0;
+    settled |= readable;
 }
 
 /* Is it still the object we saw? Read through the kernel, which answers "no" where
@@ -780,7 +774,8 @@ static const char *install_live(const struct image *im)
 
 /* Stops the game working out strengths, or lets it again: the function that does so each frame,
  * and returns nothing, returns at once. Pieces then stand with the strength they were saved
- * with. (Stopping only their fall would save a strength of 0, and the game lets such a piece
+ * with; a new one has the most it can have, so what is built meanwhile can fall afterwards.
+ * (Stopping only their fall would save a strength of 0, and the game lets such a piece
  * fall at its next start, whatever holds it by then.) At the start, or on the game thread,
  * where that function runs. */
 static void freeze(int on)
@@ -806,7 +801,7 @@ static void freeze(int on)
     } else frozen = !poke(at, &first, 1);
     const char *why = reach_unknown ? "the building reach in the file cannot be read" : "building reach does not work on this game build";
     if (!on) SAY("%s\n", frozen ? "buildings stay as they are until the next start" : "buildings follow their support again");
-    else SAY("%s: %s\n", why, frozen ? "buildings are left as they are, with or without support" : "buildings that need it may fall");
+    else SAY("%s: %s\n", why, frozen ? "nothing falls for now, but what is built or loses its support meanwhile can fall later" : "buildings that need it may fall");
 }
 
 /* Puts a call to stub i in place of the one `mulss xmmN,[rsp+0x50]` (loss times distance) of f. */
@@ -957,8 +952,7 @@ __attribute__((constructor)) static void start(void)
     if (bad) SAY("the rules file %s\n", bad);
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = !!bad; /* keep trying */
-    use_rules(0);
-    if (bad) reach_unknown = 1;
+    use_rules(!bad);
     if (!n_rules && reach == 1 && !reach_unknown && !*file && !*status) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
