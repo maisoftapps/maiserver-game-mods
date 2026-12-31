@@ -51,6 +51,25 @@ about a second, and is there only while the count is known: no file means unknow
 nobody. After a stop or a crash the last one stays until the next start, so read it only
 while the server runs. It works without a rules file too.
 
+**Players.** Add `MAISERVER_DW_PLAYERS_DIR=.maiserver-players`, a folder for a control panel. The
+library makes it, readable only by the server's own user, and uses the game's own lists and functions: a ban is the
+game's ban, kept in its `DedicatedServer.ini`. Whoever can write in that folder can kick and ban
+anybody, so never let players near it.
+
+- `status` is there while the game answers, and is written when it changes and every 10 seconds.
+  It holds `v=1`, `at=` (seconds since 1970), `run=` (another at each start), `can=message` (or
+  `can=-` where chat does not work), `list`, then `p <rights> <player id> <name>` for each player
+  who is on and `b <player id> <name>` for each who is banned (the first 1000), then `end`. Rights add up Admin 1,
+  Build 2, OpenChests 4, Chat 8 and Owner 128; -1 is unknown. A name is the four hex digits of each of its
+  first 64 UTF-16 units, or `-`. After a stop the last file stays until the next start: go by `at`.
+- An order is a file `requests/r_<16 hex digits>.req` with these lines and nothing else:
+  `v=1`, `action=`, `target=<player id>`, `text=` (messages only, hex like a name, no control characters),
+  `expires=` (seconds since 1970), `end`. Actions: `kick` (the game keeps them out for a minute), `ban`,
+  `unban`, `admin`, `unadmin` and `message`, a line in the chat from "Server", to everybody when the
+  target is empty. The file is deleted before anything is done, so an order is done once or not at all.
+- The answer is `results/r_<the same>.json`: `{"id":"r_...","ok":true,"code":"done"}`. It goes after 10
+  minutes. The game never kicks the owner of the server, and the library does not ban them: `owner`.
+
 The range is the game's own, from its Custom world menu. "Normal" is the value in a
 Normal world. All names start with `Difficulty.`, apart from the one of our own below.
 
@@ -100,14 +119,15 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.6.1 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.7.0 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
 
 ## Safe to remove
 
-It writes nothing to the save itself, and to disk only the status file, if you named one.
+It writes nothing to the save itself, and to disk only the status file and the players folder, if
+you named them. Bans and admins stay as they are: they are the game's own.
 What players do under a rule stays: XP, items, buildings (within the normal reach), and the game's own note that a
 character has seen building unlocked. Start without it and the world has its
 normal rules again. If a game update changes something it relies on, it says
@@ -119,6 +139,8 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
+- 0.7.0: players. On a server with nobody on: the empty list, a ban loaded by the game and lifted,
+  and orders for somebody who is not there.
 - 0.6.1: a rules file that is UTF-16 or has NUL (0x00) bytes in it counts as one that cannot be
   read, so it no longer lowers the building reach at a start. An empty file still does.
 - 0.6.0: building reach. Confirmed by a player on a live server.

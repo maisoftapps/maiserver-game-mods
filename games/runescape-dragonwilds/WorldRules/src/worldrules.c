@@ -53,15 +53,21 @@
  * not know the reach, or cannot give it because a game update moved this code, the game's
  * strengths are frozen as they were saved. See `install_reach` and `freeze`.
  *
+ * PLAYERS. MAISERVER_DW_PLAYERS_DIR=.maiserver-players names a folder for a control panel: who is
+ * on and who is banned in `status`, orders in `requests`, answers in `results`. It uses what the
+ * game keeps for its own admin screen, so a ban is the game's ban, in its own file. See `players`.
+ *
  * Finding code through the symbol file, and refusing on any mismatch, follows
  * dragonwilds-netspeed by jordanarldt (MIT). See THIRD_PARTY.md.
  *
  * BUILD  gcc -O2 -fPIC -shared -Wall -Wextra -o worldrules.so worldrules.c
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,7 +81,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.6.1"
+#define VERSION "0.7.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -169,8 +175,12 @@ static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
 /* From F_PROPS on they are for changing rules live only; then three for the
- * players' screens, one for the count, four for their menus and five for the reach. */
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, F_SPREAD, F_SINGLE, F_STABILITY, F_STABILITY_TICK, F_UPDATE, N_FUNCS };
+ * players' screens, one for the count, four for their menus, five for the reach and the
+ * rest for the players. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, F_SPREAD, F_SINGLE, F_STABILITY, F_STABILITY_TICK, F_UPDATE,
+       F_GAME, F_SUBSYSTEM, F_MATCHER, F_LOGIN, F_BANNED, F_BY_NAME, F_KICK, F_BAN, F_UNBAN, F_ID_TEXT, F_FREE,
+       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_CHAT, F_CHAT_BEGIN, N_FUNCS };
+#define USER "TSharedRef<FOnlineUser const, (ESPMode)1>"
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
@@ -192,6 +202,24 @@ static const char *const func[N_FUNCS] = {
     "UBuildingStabilityComponent::TickStability(float)",
     "UBuildingStabilityComponent::TickComponent(float, ELevelTick, FActorComponentTickFunction*)",
     "FBuildingStabilityState::UpdateStability(FBuildingStabilityState::FUpdateContext const&)",
+    "UGameplayStatics::GetGameInstance(UObject const*)",
+    "FSubsystemCollectionBase::GetSubsystemInternal(UClass*) const",
+    "UDomMatchmakerSubsystem::StaticClass()",
+    "ADominionGameMode::PreLogin(FString const&, FString const&, FUniqueNetIdRepl const&, FString&)",
+    "UDomMatchmakerSubsystem::GetPlayerBannedUsers() const",
+    "FNetworkMatcherSession::FindUserWithNameInSession(FString const&) const",
+    "FNetworkMatcherSession::RequestKickPlayer(" USER ")",
+    "FNetworkMatcherSession::SessionRequestBanPlayer(ADominionPlayerControllerBase const*, " USER ", bool)",
+    "FNetworkMatcherSession::RequestRemoveBanPlayer(" USER ")",
+    "FUniqueNetIdEOS::ToString() const",
+    "FMemory::Free(void*)",
+    "UPrivilegeFunctionLibrary::TryGetPlayerPrivilegesForUniqueId(UObject const*, FUniqueNetIdRepl const&, FPlayerPrivileges&)",
+    "UPrivilegeSubsystem::ApplyPrivileges(APlayerState&, FPlayerPrivileges)",
+    "UPrivilegeFunctionLibrary::FindPlayerStateByUniqueId(UWorld const&, FUniqueNetIdRepl const&)",
+    "UGameInstance::GetWorld() const",
+    "GetPlayerControllerFromNetId(UWorld*, FUniqueNetIdRepl const&)",
+    "UPlayerChatComponent::Client_ReceiveChatMessage(FChatMessageData const&)",
+    "UPlayerChatComponent::BeginPlay()",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -483,8 +511,9 @@ static void count_players(void)
     failed = 1;
 }
 
+static void players(void);
 static struct stamp seen;
-static int can_redraw, can_refresh;
+static int can_redraw, can_refresh, can_players;
 static int changed; /* the file has news, or could not be read yet */
 
 static float *reach_loss;                 /* beside the stubs, where the game's code can read it */
@@ -536,6 +565,7 @@ static void tick(void *engine)
         struct stamp now = stamp();
         next = ms + 1000;
         if (can_count) count_players();
+        if (can_players) players();
         if (redraws && --redraws) redraw(redraws == 1);
         if (buildings && !--buildings) refresh(F_BUILDINGS, build_on);
         if (recipes && !--recipes) refresh(F_RECIPES, 0);
@@ -865,6 +895,465 @@ static void install_reach(const struct image *im)
     freeze(reach_unknown || (reach > 1 && !can_reach));
 }
 
+/* ---- players ----
+ *
+ * The game's own lists, inside its FNetworkMatcherSession. Their places are checked against the
+ * code before use. All of this runs on the game thread, from `tick`. */
+#define SESSION_AT 0x718  /* the session inside the matchmaker subsystem */
+#define ONLINE_AT 0x148   /* a map: who is on */
+#define BANNED_AT 0x298   /* a map: who is banned */
+#define KICKED_AT 0x288   /* an array: who was kicked, for a minute */
+#define SERVICES_AT 0x388 /* the online services; without them the game does none of this */
+#define SERVICES2_AT 0x398
+#define ADMIN 1           /* EPlayerPrivilege */
+#define OWNER 128
+
+struct string { uint16_t *data; int32_t num, max; };       /* FString; num counts the closing 0 */
+struct shared { void **thing; char *count; };              /* TSharedRef: the thing, and who counts its users */
+struct net_id { void *vtable; void **id; char *count; unsigned char kind, pad[7]; uint64_t more[2]; }; /* FUniqueNetIdRepl */
+struct user { struct { void *vtable; void **id; char *count; uint64_t kind; } key; struct shared who; uint64_t links; }; /* one entry of a map */
+struct map { struct user *data; int32_t num, max; uint32_t bits[4], *more_bits; int32_t n_bits, max_bits, first_free, n_free; };
+struct kicked { struct shared who; double until; };
+_Static_assert(sizeof(struct user) == 0x38 && offsetof(struct user, who) == 0x20 && sizeof(struct net_id) == 0x30 && offsetof(struct map, n_bits) == 0x28, "layout");
+
+static char folder[3900]; /* where the list, the requests and the answers are, as a full path */
+static int can_chat;
+static struct held chat[N_PLAYERS]; /* each player's chat component */
+#define CHAT_OWNER_AT 0xa8 /* the player's controller, inside it */
+
+/* Runs in place of UActorComponent::BeginPlay() when a player's chat component starts. */
+static void chat_begins(char *component)
+{
+    int k = -1;
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (chat[i].at == component) chat[i].at = 0;
+        if (k < 0 && !alive(&chat[i])) k = i;
+    }
+    if (k >= 0) hold(&chat[k], component);
+    ((void (*)(char *))found[F_BASE_BEGIN].at)(component);
+}
+
+static void free_string(struct string *s)
+{
+    if (s->data) ((void (*)(void *))found[F_FREE].at)(s->data);
+}
+
+/* The game's session, or 0 while there is none that works. */
+static char *session(void)
+{
+    if (!alive(&current)) return 0;
+    char *game = ((char *(*)(const char *))found[F_GAME].at)(current.at);
+    if (!game) return 0;
+    void *class = ((void *(*)(void))found[F_MATCHER].at)();
+    char *matcher = class ? ((char *(*)(char *, void *))found[F_SUBSYSTEM].at)(game + 0x100, class) : 0;
+    char *s = matcher ? *(char **)(matcher + SESSION_AT) : 0;
+    return s && *(void **)(s + SERVICES_AT) && *(void **)(s + SERVICES2_AT) ? s : 0;
+}
+
+#define MOST 1000 /* entries of one list we look at */
+
+/* The next entry of a map from *i on, or 0. */
+static struct user *next_user(const struct map *m, int *i)
+{
+    const uint32_t *bits = m->more_bits ? m->more_bits : m->bits;
+    for (; *i < m->num && *i < m->n_bits; ++*i)
+        if (bits[*i / 32] >> (*i % 32) & 1) return m->data + (*i)++;
+    return 0;
+}
+
+static int map_ok(const struct map *m)
+{
+    return m->num >= 0 && m->num <= 100000 && m->max >= m->num && m->n_bits == m->num && (!m->num || m->data);
+}
+
+#define ID_MAX 100
+/* An id as the game writes it. Only of the kind we know, and only plain characters. */
+static int id_text(void **id, char out[ID_MAX + 1])
+{
+    struct string s = { 0 };
+    *out = 0;
+    if (!id || (uintptr_t)((void **)*id)[7] != found[F_ID_TEXT].at) return 0;
+    ((void (*)(struct string *, void **))found[F_ID_TEXT].at)(&s, id);
+    int ok = s.data && s.num > 1 && s.num <= ID_MAX + 1;
+    for (int i = 0; ok && i < s.num - 1; i++) {
+        uint16_t c = s.data[i];
+        ok = c < 128 && c && (strchr("|_-", c) || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'));
+        out[i] = (char)c;
+    }
+    if (ok) out[s.num - 1] = 0;
+    else *out = 0;
+    free_string(&s);
+    return ok;
+}
+
+/* The entry of a map with this id, or 0. */
+static struct user *find_user(const struct map *m, const char *id)
+{
+    char is[ID_MAX + 1];
+    struct user *u;
+    if (map_ok(m)) for (int i = 0; (u = next_user(m, &i));)
+        if (!(u->key.kind & 255) && id_text(u->key.id, is) && !strcmp(is, id)) return u;
+    return 0;
+}
+
+/* The same id in the other shape the game takes it in. It lives as long as the entry. */
+static struct net_id net_id(const struct user *u)
+{
+    struct net_id n = { 0 };
+    n.vtable = u->key.vtable;
+    n.id = u->key.id;
+    n.count = u->key.count;
+    return n;
+}
+
+/* What a player who is on may do, or -1. */
+static int rights(const struct user *u)
+{
+    struct net_id n = net_id(u);
+    unsigned char mask = 0;
+    return ((_Bool (*)(const char *, const struct net_id *, unsigned char *))found[F_RIGHTS].at)(current.at, &n, &mask) ? mask : -1;
+}
+
+/* Calls one of the game's three functions for an entry. The entry may go meanwhile, so we
+ * count ourselves among the users of the thing it points to, as the game's own callers do. */
+static void with_user(int what, char *s, const struct user *u)
+{
+    struct shared who = u->who;
+    if (who.count) __atomic_add_fetch((int32_t *)(who.count + 8), 1, __ATOMIC_SEQ_CST);
+    if (what == F_BAN) ((void (*)(char *, void *, struct shared *, _Bool))found[what].at)(s, 0, &who, 0);
+    else ((void (*)(char *, struct shared *))found[what].at)(s, &who);
+    if (!who.count || __atomic_sub_fetch((int32_t *)(who.count + 8), 1, __ATOMIC_SEQ_CST)) return;
+    void (**end)(char *) = *(void (***)(char *))who.count;
+    end[0](who.count);
+    if (!__atomic_sub_fetch((int32_t *)(who.count + 12), 1, __ATOMIC_SEQ_CST)) end[2](who.count);
+}
+
+static int was_kicked(const char *s, const struct shared *who)
+{
+    const struct kicked *k = *(struct kicked *const *)(s + KICKED_AT);
+    int32_t n = *(const int32_t *)(s + KICKED_AT + 8);
+    for (int32_t i = 0; k && i < n && i < MOST; i++) if (k[i].who.thing == who->thing) return 1;
+    return 0;
+}
+
+/* Writes a file in the folder in one step: a reader never sees half of one. */
+static int put(const char *name, const char *data, size_t len)
+{
+    char to[4096], fresh[4096 + 8];
+    snprintf(to, sizeof to, "%s/%s", folder, name);
+    snprintf(fresh, sizeof fresh, "%s.new", to);
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int ok = fd >= 0 && write(fd, data, len) == (ssize_t)len;
+    if (fd >= 0 && close(fd)) ok = 0;
+    if (ok && !rename(fresh, to)) return 1;
+    unlink(fresh);
+    return 0;
+}
+
+/* The list, as text: a head, then "p <rights> <id> <name>" for who is on and "b <id> <name>" for
+ * who is banned, then "end". A name is the player's to choose, so it is written as the four hex
+ * digits of each of its UTF-16 units. A list we do not fully understand is not written at all. */
+static char list[MOST * 2 * (ID_MAX + 64 * 4 + 16) + 256];
+
+static size_t add_users(size_t at, const struct map *m, char what)
+{
+    struct user *u;
+    int n = 0;
+    if (!map_ok(m)) return 0;
+    for (int i = 0; n < MOST && (u = next_user(m, &i)); n++) {
+        static const struct string no_kind;
+        char id[ID_MAX + 1];
+        struct string name = { 0 };
+        if ((u->key.kind & 255) || !id_text(u->key.id, id) || !u->who.thing) return 0;
+        if (what == 'p') at += (size_t)sprintf(list + at, "p %d %s ", rights(u), id);
+        else at += (size_t)sprintf(list + at, "b %s ", id);
+        ((void (*)(struct string *, void **, const struct string *))((void **)*u->who.thing)[4])(&name, u->who.thing, &no_kind);
+        for (int k = 0; name.data && k < name.num - 1 && k < 64; k++) at += (size_t)sprintf(list + at, "%04x", name.data[k]);
+        if (list[at - 1] == ' ') list[at++] = '-';
+        list[at++] = '\n';
+        free_string(&name);
+    }
+    return at;
+}
+
+static void write_list(const char *s)
+{
+    static uint64_t run, said;
+    static time_t at;
+    static int there = 1, failed;
+    time_t now = time(0);
+    size_t len = 0, head;
+    if (!run) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        run = ((uint64_t)t.tv_sec << 30 ^ (uint64_t)t.tv_nsec) | 1;
+    }
+    if (s) {
+        head = (size_t)sprintf(list, "v=1\nat=%lld\nrun=%016llx\ncan=%s\nlist\n", (long long)now, (unsigned long long)run, can_chat ? "message" : "-");
+        len = add_users(head, (const struct map *)(s + ONLINE_AT), 'p');
+        if (len) len = add_users(len, (const struct map *)(s + BANNED_AT), 'b');
+    }
+    if (!len) {
+        char path[4096];
+        snprintf(path, sizeof path, "%s/status", folder);
+        if (there && (!unlink(path) || errno == ENOENT)) there = 0;
+        return;
+    }
+    len += (size_t)sprintf(list + len, "end\n");
+    uint64_t sum = 14695981039346656037ull; /* FNV-1a: has anything changed? */
+    for (size_t i = head; i < len; i++) sum = (sum ^ (unsigned char)list[i]) * 1099511628211ull;
+    if (there && sum == said && now >= at && now - at < 10) return;
+    if (put("status", list, len)) {
+        there = 1;
+        said = sum;
+        at = now;
+        failed = 0;
+    } else if (!failed) {
+        SAY("the player list cannot be written\n");
+        failed = 1;
+    }
+}
+
+struct order { char file[24]; int action; char id[ID_MAX + 1]; uint16_t text[512]; int len; time_t until; };
+enum { KICK, BAN, UNBAN, ADMIN_ON, ADMIN_OFF, MESSAGE, N_ACTIONS };
+static const char *const actions[N_ACTIONS] = { "kick", "ban", "unban", "admin", "unadmin", "message" };
+
+static void answer(const struct order *o, int ok, const char *code)
+{
+    char name[64], line[128];
+    snprintf(name, sizeof name, "results/%s.json", o->file);
+    int len = snprintf(line, sizeof line, "{\"id\":\"%s\",\"ok\":%s,\"code\":\"%s\"}\n", o->file, ok ? "true" : "false", code);
+    if (!put(name, line, (size_t)len)) SAY("an answer cannot be written\n");
+}
+
+/* The value of the line "key=..." at *s, which is then the next line; 0 if it is another. */
+static char *line_of(char **s, const char *key)
+{
+    size_t n = strlen(key);
+    char *end = strchr(*s, '\n'), *v = *s + n + 1;
+    if (!end || strncmp(*s, key, n) || (*s)[n] != '=') return 0;
+    *end = 0;
+    *s = end + 1;
+    return v;
+}
+
+/* v=1, action=, target= (an id; may be empty for a message to all), text= (a message only, four hex
+ * digits a UTF-16 unit), expires= (seconds since 1970), end. In this order and nothing else. */
+static int read_order(char *s, struct order *o)
+{
+    char *v = line_of(&s, "v"), *action = v ? line_of(&s, "action") : 0, *id = action ? line_of(&s, "target") : 0;
+    if (!id || strcmp(v, "1") || strlen(id) > ID_MAX) return 0;
+    for (o->action = 0; o->action < N_ACTIONS && strcmp(actions[o->action], action); o->action++) {}
+    if (o->action == N_ACTIONS || (!*id && o->action != MESSAGE)) return 0;
+    strcpy(o->id, id);
+    if (o->action == MESSAGE) {
+        char *t = line_of(&s, "text");
+        size_t n = t ? strlen(t) : 0;
+        if (!n || n % 4 || n / 4 >= sizeof o->text / sizeof *o->text || strspn(t, "0123456789abcdef") != n) return 0;
+        for (size_t i = 0; i < n / 4; i++) {
+            char u[5] = { t[4 * i], t[4 * i + 1], t[4 * i + 2], t[4 * i + 3], 0 };
+            o->text[i] = (uint16_t)strtoul(u, 0, 16);
+            if (o->text[i] < 32) return 0;
+        }
+        o->len = (int)(n / 4) + 1;
+        o->text[n / 4] = 0;
+    }
+    char *until = line_of(&s, "expires"), *stop;
+    if (!until || !*until || strspn(until, "0123456789") != strlen(until)) return 0;
+    o->until = (time_t)strtoll(until, &stop, 10);
+    return !strcmp(s, "end\n");
+}
+
+/* Is it a name of ours, "r_" and 16 hex digits, then `end`? */
+static int our_name(const char *name, const char *end)
+{
+    return !strncmp(name, "r_", 2) && strspn(name + 2, "0123456789abcdef") == 16 && !strcmp(name + 18, end);
+}
+
+/* Takes the next request there is. It is deleted before anything is done with it: an order is
+ * carried out once or not at all. */
+static int next_order(struct order *o)
+{
+    char path[4096], s[4096];
+    snprintf(path, sizeof path, "%s/requests", folder);
+    DIR *d = opendir(path);
+    int got = 0;
+    if (!d) return 0;
+    for (struct dirent *e; !got && (e = readdir(d));) {
+        struct stat st;
+        if (!our_name(e->d_name, ".req")) continue;
+        int fd = openat(dirfd(d), e->d_name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+        if (fd < 0) continue;
+        ssize_t len = fstat(fd, &st) || !S_ISREG(st.st_mode) ? -1 : read(fd, s, sizeof s - 1);
+        close(fd);
+        if (len < 0) continue;
+        s[len] = 0;
+        int whole = strlen(s) == (size_t)len && len > 4 && !strcmp(s + len - 4, "end\n");
+        if (!whole && time(0) - st.st_mtime < 5) continue; /* still being written */
+        if (unlinkat(dirfd(d), e->d_name, 0)) continue;
+        memset(o, 0, sizeof *o);
+        memcpy(o->file, e->d_name, 18);
+        if (!whole || !read_order(s, o)) answer(o, 0, "invalid");
+        else if (time(0) > o->until) answer(o, 0, "expired");
+        else got = 1;
+    }
+    closedir(d);
+    return got;
+}
+
+/* A line in the game's chat, for one player's screen or everybody's. How many it went to. */
+static int say(const struct order *o, const char *controller)
+{
+    static uint16_t from[] = { 'S', 'e', 'r', 'v', 'e', 'r', 0 };
+    struct { struct net_id a, b; struct string from; uint32_t kind, colour; struct string text; } m = { 0 }; /* FChatMessageData */
+    _Static_assert(sizeof m == 0x88, "layout");
+    m.from = (struct string){ from, 7, 7 };
+    m.colour = ~0u;
+    m.text = (struct string){ (uint16_t *)o->text, o->len, o->len };
+    int n = 0;
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (!alive(&chat[i]) || (controller && *(char **)(chat[i].at + CHAT_OWNER_AT) != controller)) continue;
+        ((void (*)(char *, const void *))found[F_CHAT].at)(chat[i].at, &m); /* takes a copy */
+        n++;
+    }
+    return n;
+}
+
+/* Does what it says, or says why not. With *wait set, the player still has to be seen leaving. */
+static const char *carry_out(const struct order *o, char *s, int *wait)
+{
+    const struct map *online = (const struct map *)(s + ONLINE_AT), *banned = (const struct map *)(s + BANNED_AT);
+    if (o->action == UNBAN) {
+        struct user *u = find_user(banned, o->id);
+        if (!u) return "not_banned";
+        with_user(F_UNBAN, s, u);
+        return find_user(banned, o->id) ? "still_listed" : 0;
+    }
+    if (o->action == MESSAGE && !can_chat) return "off";
+    if (o->action == MESSAGE && !*o->id) return say(o, 0) ? 0 : "not_connected";
+    struct user *u = find_user(online, o->id);
+    if (!u) return "not_connected";
+    struct net_id n = net_id(u);
+    char *game = ((char *(*)(const char *))found[F_GAME].at)(current.at);
+    char *world = game ? ((char *(*)(char *))found[F_WORLD].at)(game) : 0;
+    if (!world) return "failed";
+    if (o->action == MESSAGE) {
+        char *controller = ((char *(*)(char *, const struct net_id *))found[F_CONTROLLER].at)(world, &n);
+        return controller && say(o, controller) ? 0 : "not_connected";
+    }
+    int may = rights(u);
+    if (may < 0) return "failed";
+    if (may & OWNER) return "owner"; /* the game itself never kicks them */
+    if (o->action == KICK) {
+        struct shared who = u->who; /* only to compare with */
+        with_user(F_KICK, s, u);
+        *wait = 1;
+        return was_kicked(s, &who) ? 0 : "failed";
+    }
+    if (o->action == BAN) {
+        with_user(F_BAN, s, u);
+        *wait = 1;
+        return find_user(banned, o->id) ? 0 : "failed";
+    }
+    int want = o->action == ADMIN_ON ? may | ADMIN : may & ~ADMIN;
+    char *state = ((char *(*)(char *, const struct net_id *))found[F_STATE].at)(world, &n);
+    if (!state) return "not_connected";
+    ((_Bool (*)(void *, char *, int))found[F_SET_RIGHTS].at)(0 /* it does not use this */, state, want);
+    return rights(u) == want ? 0 : "failed";
+}
+
+/* Answers nobody came for, and what is left of a file we were writing. */
+static void sweep(void)
+{
+    char path[4096];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/results", folder);
+    DIR *d = opendir(path);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));)
+        if ((our_name(e->d_name, ".json") || our_name(e->d_name, ".json.new")) && !fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) && time(0) - st.st_mtime > 600)
+            unlinkat(dirfd(d), e->d_name, 0);
+    closedir(d);
+}
+
+/* Each second: the list, then one order. */
+static void players(void)
+{
+    static struct order o;
+    static int waits, ticks; /* seconds left for a player to leave */
+    char *s = session();
+    if (waits) {
+        int on = s && find_user((const struct map *)(s + ONLINE_AT), o.id);
+        if (!on || !--waits) {
+            answer(&o, !on || o.action == BAN, !on ? "done" : o.action == BAN ? "banned_still_on" : "still_on");
+            waits = 0;
+        }
+    } else if (next_order(&o)) {
+        int wait = 0;
+        const char *no = s ? carry_out(&o, s, &wait) : "off";
+        if (no || !wait) answer(&o, !no, no ? no : "done");
+        else waits = 6;
+        s = session(); /* it may have changed the world */
+    }
+    write_list(s);
+    if (!(ticks++ % 300)) sweep();
+}
+
+/* The parts for the players, each only called, so each must open as we know it, and use the
+ * places we read. Any mismatch leaves the players alone, and nothing else. */
+static int install_players(const struct image *im)
+{
+    static const struct { int f, n; const char *is; } opens[] = {
+        { F_GAME, 7, "\x50\x48\x89\xfe\x48\x8b\x3d" },
+        { F_SUBSYSTEM, 5, "\x48\x85\xf6\x0f\x84" },
+        { F_MATCHER, 3, "\x48\x8b\x05" },
+        { F_BANNED, 7, "\x48\x8b\xbf\x18\x07\0\0" },
+        { F_KICK, 23, "\x55\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x81\xec\xc8\0\0\0\x49\x89\xf6\x48\x89\xfb" },
+        { F_BAN, 28, "\x55\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x81\xec\xa8\0\0\0\x89\xcd\x49\x89\xd5\x49\x89\xf7\x48\x89\xfb" },
+        { F_UNBAN, 19, "\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x40\x49\x89\xf6\x48\x89\xfb" },
+        { F_ID_TEXT, 12, "\x53\x48\x83\xec\x10\x48\x89\xfb\x80\x7e\x2c\0" },
+        { F_FREE, 9, "\x53\x48\x85\xff\x74\x2e\x48\x89\xfb" },
+        { F_RIGHTS, 15, "\x55\x41\x57\x41\x56\x53\x48\x83\xec\x58\x48\x85\xff\x0f\x84" },
+        { F_SET_RIGHTS, 13, "\x55\x41\x56\x53\x48\x83\xec\x10\x89\xd5\x48\x89\xf3" },
+        { F_STATE, 18, "\x55\x41\x57\x41\x56\x41\x55\x41\x54\x53\x50\x48\x8b\x87\xe0\x01\0\0" },
+        { F_WORLD, 17, "\x48\x8b\x47\x30\x48\x85\xc0\x74\x08\x48\x8b\x80\xc0\x02\0\0\xc3" },
+        { F_CONTROLLER, 21, "\x55\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\x48\x89\xf3\x80\x7e\x18\0" },
+    };
+    static const struct { int f, n; const char *has; } uses[] = {
+        { F_LOGIN, 7, "\x49\x81\xc4\0\x01\0\0" },         /* add r12,0x100: the game's subsystems */
+        { F_BY_NAME, 7, "\x49\x8b\x9f\x48\x01\0\0" },     /* mov rbx,[r15+0x148]: who is on */
+        { F_BY_NAME, 7, "\x49\x8b\x8f\x68\x01\0\0" },     /* mov rcx,[r15+0x168]: which entries are used */
+        { F_BY_NAME, 7, "\x41\x8b\xbf\x70\x01\0\0" },     /* mov edi,[r15+0x170]: how many there are */
+        { F_BY_NAME, 9, "\x4c\x6b\xf8\x38\x4a\x8b\x74\x3b\x20" }, /* imul r15,rax,0x38; mov rsi,[rbx+r15+0x20] */
+        { F_BY_NAME, 3, "\xff\x50\x20" },                 /* call [rax+0x20]: the name */
+        { F_KICK, 8, "\x48\x83\xbb\x88\x03\0\0\0" },      /* cmp qword [rbx+0x388],0 */
+        { F_KICK, 8, "\x48\x83\xbb\x98\x03\0\0\0" },
+        { F_KICK, 7, "\x4c\x8d\xa3\x88\x02\0\0" },        /* lea r12,[rbx+0x288]: who was kicked */
+        { F_KICK, 4, "\x48\x8d\x0c\x49" },                /* lea rcx,[rcx+rcx*2]: 24 bytes each */
+        { F_BAN, 7, "\x48\x8d\xab\x98\x02\0\0" },         /* lea rbp,[rbx+0x298]: who is banned */
+        { F_UNBAN, 7, "\x4c\x8d\xa3\x98\x02\0\0" },       /* lea r12,[rbx+0x298] */
+        { F_RIGHTS, 7, "\x0f\xb6\x80\xd0\0\0\0" },        /* movzx eax,[rax+0xd0]: a byte of rights */
+    };
+    for (size_t i = 0; i < sizeof opens / sizeof *opens; i++)
+        if (!in_code(opens[i].f, im, 65536) || found[opens[i].f].end - found[opens[i].f].at < (size_t)opens[i].n ||
+            memcmp((void *)found[opens[i].f].at, opens[i].is, (size_t)opens[i].n)) return 0;
+    for (size_t i = 0; i < sizeof uses / sizeof *uses; i++)
+        if (!in_code(uses[i].f, im, 65536) ||
+            !memmem((void *)found[uses[i].f].at, found[uses[i].f].end - found[uses[i].f].at, uses[i].has, (size_t)uses[i].n)) return 0;
+
+    /* The chat may be missing on its own. What it copies: the text at 0x78, its length at 0x80. */
+    static const unsigned char copy[] = { 0x4d, 0x8b, 0x77, 0x78, 0x4d, 0x63, 0xbf, 0x80, 0, 0, 0 };
+    static const unsigned char owner[] = { 0x4c, 0x8b, 0xb3, CHAT_OWNER_AT, 0, 0, 0 }; /* mov r14,[rbx+0xa8] */
+    unsigned char *begin = 0;
+    if (in_code(F_CHAT, im, 4096) && in_code(F_CHAT_BEGIN, im, 8192) && in_code(F_BASE_BEGIN, im, 65536) &&
+        memmem((void *)found[F_CHAT].at, found[F_CHAT].end - found[F_CHAT].at, copy, sizeof copy) &&
+        memmem((void *)found[F_CHAT_BEGIN].at, found[F_CHAT_BEGIN].end - found[F_CHAT_BEGIN].at, owner, sizeof owner))
+        begin = only_call(F_CHAT_BEGIN, F_BASE_BEGIN);
+    can_chat = begin && point_at_stub(begin, 6);
+    if (!can_chat) SAY("note: messages to players do not work on this game build\n");
+    return 1;
+}
+
 static const char *not_live; /* why a change waits for the next start */
 
 static const char *install(const char *sym)
@@ -909,13 +1398,16 @@ static const char *install(const char *sym)
     write_stub(1, (uintptr_t)tick);
     write_stub(2, (uintptr_t)player_begins);
     write_stub(3, (uintptr_t)progress_begins);
+    write_stub(6, (uintptr_t)chat_begins);
     reach_loss = (float *)(stubs + 4096); /* this page stays writable */
     write_loss_stub(4, 1);
     write_loss_stub(5, 2);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     install_reach(&im);
-    not_live = *file || *status ? install_live(&im) : "there is no rules file to watch";
+    not_live = *file || *status || *folder ? install_live(&im) : "there is no rules file to watch";
+    can_players = *folder && !not_live && install_players(&im);
+    if (*folder && !can_players) SAY("note: the player list, kicks and bans do not work on this game build\n");
     return 0;
 }
 
@@ -934,6 +1426,20 @@ static void full_path(const char *var, char *to, size_t size)
     }
 }
 
+/* Only for the server's own user: the list has players' ids in it. The last run's list goes. */
+static int make_folders(void)
+{
+    static const char *const parts[] = { "", "/requests", "/results" };
+    char path[4096];
+    struct stat st;
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s%s", folder, parts[i]);
+        if ((mkdir(path, 0700) && errno != EEXIST) || lstat(path, &st) || !S_ISDIR(st.st_mode)) return 0;
+    }
+    snprintf(path, sizeof path, "%s/status", folder);
+    return !unlink(path) || errno == ENOENT;
+}
+
 __attribute__((constructor)) static void start(void)
 {
     char path[4096 + 8];
@@ -947,6 +1453,11 @@ __attribute__((constructor)) static void start(void)
     if (pre && !strpbrk(pre, ": ")) unsetenv("LD_PRELOAD");
     full_path("MAISERVER_DW_RULES_FILE", file, sizeof file);
     full_path("MAISERVER_DW_STATUS_FILE", status, sizeof status);
+    full_path("MAISERVER_DW_PLAYERS_DIR", folder, sizeof folder);
+    if (*folder && !make_folders()) {
+        SAY("the folder for the player list cannot be used\n");
+        *folder = 0;
+    }
     if (*status) unlink(status); /* the last run's count, whatever happens from here */
     seen = stamp();
     const char *named = getenv("MAISERVER_DW_RULES_FILE");
@@ -955,7 +1466,7 @@ __attribute__((constructor)) static void start(void)
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = bad && *file; /* keep trying */
     use_rules(!bad);
-    if (!n_rules && reach == 1 && !reach_unknown && !*file && !*status) return; /* changes nothing until asked */
+    if (!n_rules && reach == 1 && !reach_unknown && !*file && !*status && !*folder) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
     if (err) {
