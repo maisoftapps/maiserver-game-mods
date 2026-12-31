@@ -43,6 +43,13 @@
  * game's own message for that, with nothing in it. Building as a whole has a lock of its own,
  * which the game opens for that rule only as a player joins: we open it then too. See `refresh`.
  *
+ * REACH. "maiServer.BuildingReachScale=2" is a rule of ours. A building piece gets the strength
+ * of the piece it hangs on, less a loss for the distance, and falls below a minimum. The
+ * two places that work this out on the server multiply that loss by `reach_loss` too, 1 / reach.
+ * The player's own game starts from the strengths the server sends, so it needs nothing.
+ * Buildings made this way fall without it. So where a game update has moved this code and the
+ * file asks for reach, weak pieces are left standing instead. See `install_reach`.
+ *
  * Finding code through the symbol file, and refusing on any mismatch, follows
  * dragonwilds-netspeed by jordanarldt (MIT). See THIRD_PARTY.md.
  *
@@ -64,7 +71,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.5.0"
+#define VERSION "0.6.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -148,13 +155,16 @@ static float value[N_KNOWN];  /* what the owner asked for */
 static char asked[N_KNOWN];
 static int n_rules;
 
+#define REACH "maiServer.BuildingReachScale"
+static float reach = 1; /* how many times further a building carries; 1 is the game's own */
+
 /* Game builds it was tested on, told apart by the size of their symbol file. */
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
 /* From F_PROPS on they are for changing rules live only; then three for the
- * players' screens, one for the count and four for their menus. */
-enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, N_FUNCS };
+ * players' screens, one for the count, four for their menus and five for the reach. */
+enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, F_SPREAD, F_SINGLE, F_STABILITY, F_WEAK, F_PROFILE, N_FUNCS };
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
     "USurvivalDifficultyComponent::UpdateDifficultySubsystem()",
@@ -171,6 +181,11 @@ static const char *const func[N_FUNCS] = {
     "UProgressComponent::Client_OnBuildingsUnlocked(TArray<FDominionDataAssetNetId, TSizedDefaultAllocator<32> > const&, bool)",
     "UProgressComponent::Client_OnRecipesUnlocked(TArray<FDominionDataAssetNetId, TSizedDefaultAllocator<32> > const&, bool)",
     "UProgressComponent::FireOnBuildingModeUnlocked()",
+    "FBuildingStabilityState::UpdateZGroupStability(FBuildingStabilityState::FUpdateContext const&, FBuildingStabilityState::FZGroup&)",
+    "BuildingStabilityHelpers::CalculateIsolatedStability(FBuildingStabilityNode const&, FBuildingStabilityState const&, BuildingStabilityHelpers::FCalculateContext const&)",
+    "UBuildingStabilityComponent::TickStability(float)",
+    "FBuildingPiece::SetStabilityValue(float)",
+    "UBuildingPieceData::GetStabilityProfile() const",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -262,11 +277,13 @@ static void read_rules(const char *s)
         if ((own || (end != num && !*end && f >= 0 && f <= 1e6f)) && !strncmp(s, "Difficulty.", 11))
             for (k = 0; k < N_KNOWN; k++)
                 if (strlen(known[k]) == name - 11 && !memcmp(known[k], s + 11, name - 11)) break;
-        if (k < N_KNOWN) {
+        if (name == sizeof REACH - 1 && !memcmp(s, REACH, name) && (own || (end != num && !*end && f >= 1 && f <= 100))) {
+            reach = own ? 1 : f;
+        } else if (k < N_KNOWN) {
             n_rules += !own - asked[k];
             asked[k] = !own;
             value[k] = f; /* the last one wins */
-        } else if (len) SAY("skipped an entry: it takes a rule from the README and a number from 0 to 1000000\n");
+        } else if (len) SAY("skipped an entry: it takes a rule from the README and a number it allows\n");
         s = next;
     }
 }
@@ -326,6 +343,7 @@ static void use_rules(void)
     const char *env = getenv("MAISERVER_DW_RULES");
     memset(asked, 0, sizeof asked);
     n_rules = 0;
+    reach = 1;
     if (env) read_rules(env);
     read_rules(text);
 }
@@ -443,6 +461,26 @@ static struct stamp seen;
 static int can_redraw, can_refresh;
 static int changed; /* the file has news, or could not be read yet */
 
+static float *reach_loss;                 /* beside the stubs, where the game's code can read it */
+static volatile unsigned char *all_dirty, *all_now; /* two switches of the game: work out every piece again, at once */
+static int can_reach;
+static int recount; /* frames for which they are still on */
+
+static void leave_weak_pieces(void);
+
+/* Gives the game the reach the file asks for, and has it work out every building again. */
+static void use_reach(void)
+{
+    if (!can_reach) {
+        if (reach > 1) leave_weak_pieces();
+        return;
+    }
+    __atomic_store_n((uint32_t *)reach_loss, ((union { float f; uint32_t u; }){ 1 / reach }).u, __ATOMIC_RELAXED);
+    *all_dirty = *all_now = 1;
+    recount = 30;
+    SAY("applied: " REACH " = %g\n", (double)reach);
+}
+
 /* Is it a rule that a menu shows? F_BUILDINGS, F_RECIPES or 0. */
 static int menu_of(int rule)
 {
@@ -461,6 +499,7 @@ static void tick(void *engine)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
     int64_t ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    if (recount && !--recount) *all_dirty = *all_now = 0;
     if (ms >= next) {
         struct stamp now = stamp();
         next = ms + 1000;
@@ -476,7 +515,7 @@ static void tick(void *engine)
             const char *err = read_file(); /* until it can be read, the rules stay as they are */
             if (err && err != told) SAY("the rules file %s, nothing changed\n", told = err);
             if (!err) {
-                float had[N_KNOWN];
+                float had[N_KNOWN], had_reach = reach;
                 char had_asked[N_KNOWN];
                 int differs = 0, menus[2] = { 0, 0 };
                 memcpy(had, value, sizeof had);
@@ -493,6 +532,7 @@ static void tick(void *engine)
                     }
                     menus[1] |= menu_of(i) == F_RECIPES;
                 }
+                if (reach != had_reach) use_reach();
                 if (differs && alive(&current)) {
                     SAY("the rules file changed\n");
                     ((void (*)(char *))found[F_COPY].at)(current.at);
@@ -541,7 +581,7 @@ static const char *find_functions(const char *path, uintptr_t base)
             if (!q) break;
             if ((q == p + names || q[-1] == '\n') && q + len < p + size && q[len] == '\n') break;
         }
-        if (!q && f < N_NEEDED) { err = "a function it needs is gone"; goto out; }
+        if (!q && f < N_NEEDED) err = "a function it needs is gone"; /* go on: see leave_weak_pieces */
         if (!q) left--;
         want[f] = q ? (uint32_t)(q - p - names) : UINT32_MAX;
     }
@@ -566,7 +606,7 @@ static const char *find_functions(const char *path, uintptr_t base)
                 left--;
             }
     }
-    for (int f = 0; f < N_NEEDED; f++) if (!found[f].end) err = "a function it needs has no address";
+    for (int f = 0; f < N_NEEDED; f++) if (!found[f].end && !err) err = "a function it needs has no address";
 out:
     munmap((void *)p, size);
     return err;
@@ -700,6 +740,82 @@ static const char *install_live(const struct image *im)
     return 0;
 }
 
+static int weak_left;
+
+/* Keeps weak pieces standing: the function that lets them fall, and does nothing else, returns
+ * at once. Until the next start. Called at the start or on the game thread, where it runs. Its
+ * call to the function that knows the minimum proves the symbol file belongs to this build. */
+static void leave_weak_pieces(void)
+{
+    static struct image im;
+    if (weak_left) return;
+    if (!im.code) dl_iterate_phdr(first_image, &im);
+    weak_left = in_code(F_WEAK, &im, 8192) && in_code(F_PROFILE, &im, 8192) && only_call(F_WEAK, F_PROFILE) && poke((void *)found[F_WEAK].at, "\xc3", 1);
+    SAY("building reach does not work on this game build: %s\n",
+        weak_left ? "buildings without support are left standing" : "buildings that need it may fall");
+}
+
+/* Puts a call to stub i in place of the one `mulss xmmN,[rsp+0x50]` (loss times distance) of f. */
+static unsigned char *loss_at(int f, int reg, const struct image *im)
+{
+    const unsigned char mul[] = { 0xf3, 0x0f, 0x59, (unsigned char)(0x44 | reg << 3), 0x24, 0x50 };
+    /* behind it: subss xmmM,xmmN; xorps xmm0,xmm0; maxss xmm0,xmmM */
+    static const unsigned char then[] = { 0x0f, 0x57, 0xc0, 0xf3, 0x0f, 0x5f };
+    if (!in_code(f, im, 8192)) return 0;
+    unsigned char *p = (void *)found[f].at;
+    size_t len = found[f].end - found[f].at;
+    unsigned char *m = memmem(p, len, mul, sizeof mul);
+    if (!m || memmem(m + 1, len - (size_t)(m + 1 - p), mul, sizeof mul)) return 0;
+    if ((size_t)(m - p) + sizeof mul + 4 + sizeof then > len || memcmp(m + sizeof mul, "\xf3\x0f\x5c", 3) ||
+        memcmp(m + sizeof mul + 4, then, sizeof then)) return 0;
+    return m;
+}
+
+/* mulss xmmN,[rsp+0x58] (the call moved it by 8); mulss xmmN,[rip+reach_loss]; ret */
+static void write_loss_stub(int i, int reg)
+{
+    unsigned char *p = stubs + i * 16;
+    int32_t rel = (int32_t)((unsigned char *)reach_loss - (p + 14));
+    memcpy(p, "\xf3\x0f\x59\x44\x24\x58\xf3\x0f\x59\x05", 10);
+    p[3] |= (unsigned char)(reg << 3);
+    p[9] |= (unsigned char)(reg << 3);
+    memcpy(p + 10, &rel, 4);
+    p[14] = 0xc3;
+}
+
+static int call_stub(unsigned char *at, int i)
+{
+    unsigned char c[6] = { 0xe8, 0, 0, 0, 0, 0x90 };
+    int32_t rel = (int32_t)((intptr_t)(stubs + i * 16) - (intptr_t)(at + 5));
+    memcpy(c + 1, &rel, 4);
+    return poke(at, c, sizeof c);
+}
+
+/* At every start, before the game has threads: with a reach of 1 it changes no result. */
+static void install_reach(const struct image *im)
+{
+    unsigned char *spread = loss_at(F_SPREAD, 1, im), *single = loss_at(F_SINGLE, 2, im);
+    /* The two switches, as the game reads them into its settings for one round:
+     *   movzx eax,[dirty]; mov [rsp+0xd],al; movzx eax,[now]; mov [rsp+0xe],al */
+    unsigned char *sw = 0;
+    if (in_code(F_STABILITY, im, 1024))
+        for (unsigned char *c = (void *)found[F_STABILITY].at; c + 22 <= (unsigned char *)found[F_STABILITY].end && !sw; c++)
+            if (!memcmp(c, "\x0f\xb6\x05", 3) && !memcmp(c + 7, "\x88\x44\x24\x0d\x0f\xb6\x05", 7) && !memcmp(c + 18, "\x88\x44\x24\x0e", 4)) sw = c;
+    if (spread && single && sw) {
+        int32_t a, b;
+        memcpy(&a, sw + 3, 4);
+        memcpy(&b, sw + 14, 4);
+        all_dirty = sw + 7 + a;
+        all_now = sw + 18 + b;
+        *reach_loss = 1 / reach;
+        can_reach = call_stub(spread, 4) && call_stub(single, 5);
+    }
+    if (reach > 1) {
+        if (can_reach) SAY("applied: " REACH " = %g\n", (double)reach);
+        else leave_weak_pieces();
+    }
+}
+
 static const char *not_live; /* why a change waits for the next start */
 
 static const char *install(const char *sym)
@@ -736,16 +852,20 @@ static const char *install(const char *sym)
 
     stubs = MAP_FAILED;
     for (uintptr_t at = (im.code_end + 0x40000000ul) & ~0xfffful, i = 0; i < 64 && stubs == MAP_FAILED; i++, at += 0x100000)
-        stubs = mmap((void *)at, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        stubs = mmap((void *)at, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (stubs == MAP_FAILED) return "no memory near the game's code";
     intptr_t far = (intptr_t)stubs - (intptr_t)im.code;
-    if (far != (int32_t)far) { munmap(stubs, 4096); return "no memory near the game's code"; }
+    if (far != (int32_t)far) { munmap(stubs, 8192); return "no memory near the game's code"; }
     write_stub(0, (uintptr_t)apply);
     write_stub(1, (uintptr_t)tick);
     write_stub(2, (uintptr_t)player_begins);
     write_stub(3, (uintptr_t)progress_begins);
+    reach_loss = (float *)(stubs + 4096); /* this page stays writable */
+    write_loss_stub(4, 1);
+    write_loss_stub(5, 2);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
+    install_reach(&im);
     not_live = *file || *status ? install_live(&im) : "no rules file was named";
     return 0;
 }
@@ -785,10 +905,14 @@ __attribute__((constructor)) static void start(void)
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = !!bad; /* keep trying */
     use_rules();
-    if (!n_rules && !*file && !*status) return; /* changes nothing until asked */
+    if (!n_rules && reach == 1 && !*file && !*status) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
-    if (err) { SAY("disabled: %s\n", err); return; }
+    if (err) {
+        SAY("disabled: %s\n", err);
+        if (reach > 1) leave_weak_pieces();
+        return;
+    }
     SAY("ready " VERSION " on " GAME " %u\n", build);
     if (not_live) SAY("changes apply at the next start: %s\n", not_live);
     for (size_t i = 0; i < sizeof tested / sizeof *tested; i++) if (tested[i] == build) return;

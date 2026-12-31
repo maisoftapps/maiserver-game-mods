@@ -38,7 +38,7 @@ LD_PRELOAD=./worldrules.so MAISERVER_DW_RULES_FILE=WorldRules.ini \
 **Changes apply while the server runs.** Save the file and the world has the new rules
 within about 3 seconds. Take a rule out, or remove the file, and it is back to normal.
 `default` in place of the number leaves the rule to the world.
-The number is 0 to 1000000; `#` starts a comment, and the file must be
+The number is 0 to 1000000 for the game's rules; `#` starts a comment, and the file must be
 under 16 KB. A file that cannot be read changes nothing, and the log says so.
 
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
@@ -51,7 +51,7 @@ nobody. After a stop or a crash the last one stays until the next start, so read
 while the server runs. It works without a rules file too.
 
 The range is the game's own, from its Custom world menu. "Normal" is the value in a
-Normal world. All names start with `Difficulty.`.
+Normal world. All names start with `Difficulty.`, apart from the one of our own below.
 
 | Rule | Range | Normal | What it does |
 |---|---|---|---|
@@ -74,6 +74,17 @@ Normal world. All names start with `Difficulty.`.
 | `AI.Global` | 0 to 2 | 1 | How much harder enemies get with more players. |
 | `WorldEvents.MajorWorldEventFrequencyScale`, `.MinorWorldEventFrequencyScale` | 0 to 3 | 1 | Partly read at the start: restart after going to or from 0. |
 
+**Building reach** is not a rule of the game but ours: `maiServer.BuildingReachScale=2`, from 1
+(normal) to 100. Each piece gets less strength the further it is from its support; at 2 it
+loses half as much, so roofs, floors and bridges carry about twice as far. Existing buildings
+follow within seconds.
+
+- **Back up first, and turn it down with care.** What was built further out than the normal
+  reach falls when you lower the number, take the line out or start without the library.
+- If a game update moves this code, the library leaves weak buildings standing for as long as
+  the file asks for more than 1, and says so in the log. It can do so only while the function
+  that drops them can still be found.
+
 Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
 and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game
 reads that one from the world itself. A Hard world has its own normal values (enemies 2,
@@ -82,7 +93,7 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.5.0 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.6.0 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -100,6 +111,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
+- 0.6.0: building reach. Not yet confirmed by a player.
 - 0.5.0 (31 December): both rules switched while an empty server ran, and with a real player on:
   their build and crafting menus changed by themselves.
 - 0.4.0: the status file on an empty server (0), and with one real player on (1).
