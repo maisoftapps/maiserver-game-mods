@@ -39,7 +39,8 @@ LD_PRELOAD=./worldrules.so MAISERVER_DW_RULES_FILE=WorldRules.ini \
 within about 3 seconds. Take a rule out, or remove the file, and it is back to normal.
 `default` in place of the number leaves the rule to the world.
 The number is 0 to 1000000 for the game's rules; `#` starts a comment, and the file must be
-under 16 KB. A file that cannot be read changes nothing, and the log says so.
+under 16 KB, saved as plain text (UTF-8, not UTF-16). A file that cannot be read changes
+nothing, and the log says so.
 
 Rules can also come from the environment, `MAISERVER_DW_RULES='name=number;name=number'`.
 Those are read at the start only, and the file wins.
@@ -99,7 +100,7 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.6.0 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.6.1 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -118,6 +119,8 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
+- 0.6.1: a settings file that is UTF-16 or holds zero bytes counts as one that cannot be read, so
+  a damaged file no longer lowers the building reach at a start.
 - 0.6.0: building reach. Confirmed by a player on a live server.
 - 0.5.0 (31 December): both rules switched while an empty server ran, and with a real player on:
   their build and crafting menus changed by themselves.

@@ -75,7 +75,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.6.0"
+#define VERSION "0.6.1"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -342,6 +342,7 @@ static const char *read_file(void)
         close(fd);
         if (len < 0) return "cannot be read";
         if (len == sizeof fresh) return "is too long, 16 KB is the most";
+        if (memchr(fresh, 0, (size_t)len)) return "is not plain text"; /* UTF-16, or lost in a power cut */
     }
     memcpy(text, fresh, (size_t)len);
     text[len] = 0;
@@ -914,7 +915,7 @@ static const char *install(const char *sym)
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     install_reach(&im);
-    not_live = *file || *status ? install_live(&im) : "no rules file was named";
+    not_live = *file || *status ? install_live(&im) : "there is no rules file to watch";
     return 0;
 }
 
@@ -952,7 +953,7 @@ __attribute__((constructor)) static void start(void)
     const char *bad = named && *named && !*file ? "cannot be found" : read_file();
     if (bad) SAY("the rules file %s\n", bad);
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
-    changed = !!bad; /* keep trying */
+    changed = bad && *file; /* keep trying */
     use_rules(!bad);
     if (!n_rules && reach == 1 && !reach_unknown && !*file && !*status) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
