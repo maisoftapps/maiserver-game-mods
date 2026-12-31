@@ -69,7 +69,7 @@ Normal world. All names start with `Difficulty.`.
 | `Progression.XPGainScale` | 0.5 to 3 | 1 | |
 | `Progression.CraftingCostScale`, `Progression.BuildingMaterialCostScale` | 0 to 3 | 1 | 0 is free. |
 | `Progression.ProcessingSpeedScale` | 0.5 to 3 | 1 | Higher is faster. |
-| `Progression.AllCraftingRecipesUnlocked`, `Progression.AllBuildingPiecesUnlocked` | 0 or 1 | 0 | A player who is on may have to join again before their menu shows the change; 0.5.0 tries to refresh it. |
+| `Progression.AllCraftingRecipesUnlocked`, `Progression.AllBuildingPiecesUnlocked` | 0 or 1 | 0 | Players who are on get their menus refreshed about 2 seconds later. After turning building off, or back to `default`, some see the right menu only once they join again. |
 | `AI.<kind>.Health`, `.Damage`, `.Resistances` | 0.5 to 3 | 1 | Kinds: Beast, Boss, Construct, Critter, Garou, Goblin, Kalphite, Kothaar, MiniBoss, Skeleton, Undead, Zamorak. Health is read as an enemy appears. |
 | `AI.Global` | 0 to 2 | 1 | How much harder enemies get with more players. |
 | `WorldEvents.MajorWorldEventFrequencyScale`, `.MinorWorldEventFrequencyScale` | 0 to 3 | 1 | Partly read at the start: restart after going to or from 0. |
@@ -89,7 +89,9 @@ The log says what happened:
 
 ## Safe to remove
 
-It writes nothing to the save, and to disk only the status file, if you named one. Start without it and the world has its
+It writes nothing to the save itself, and to disk only the status file, if you named one.
+What players do under a rule stays: XP, items, buildings, and the game's own note that a
+character has seen building unlocked. Start without it and the world has its
 normal rules again. If a game update changes something it relies on, it says
 `disabled` with the reason and the server runs as if it were not there. If only the
 part for live changes is affected, it says `changes apply at the next start`.
@@ -98,7 +100,8 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
-- 0.5.0: not yet tested with a player: the build and recipe menus.
+- 0.5.0 (31 December): both rules switched while an empty server ran. The menus of a player who
+  is on are not yet confirmed.
 - 0.4.0: the status file on an empty server (0), and with one real player on (1).
 - 0.3.1: `default`, and long numbers.
 - 0.3.0: 49 of the rules at once, highest and lowest values, changed while the server ran.
