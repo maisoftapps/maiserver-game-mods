@@ -114,7 +114,7 @@ follow within seconds.
   it cannot freeze them either, the log says that buildings may fall.
 
 **Food and potion buffs** is ours too: `Buffs.FoodDurationScale=2`, from 0.1 to 100, makes the
-buffs of food, drinks and potions last twice as long. Spells are not included.
+buffs of food, drinks and potions last twice as long. Spells have a rule of their own, below.
 
 - It counts for what is eaten or drunk after the change. What is running keeps its time
   until the player joins again. The game then cuts the time left of food and drink to the length
@@ -126,6 +126,19 @@ buffs of food, drinks and potions last twice as long. Spells are not included.
   look full for longer.
 - The log says it once for each length: `a buff of 900 seconds now lasts 1800`.
 
+**Spell buffs** are ours too: `Buffs.SpellDurationScale=2`, from 0.1 to 100, makes these spells
+last twice as long, and nothing else: Vengeance, Shadow Veil, Detect Ore, Tempest Shield, Fire
+Spirit, Corruption Arrows, and the air, water, earth and fire weapon enchants. Windstep ends with a
+jump or a landing and Hunter's Sense when the player stands up, so there is no time to lengthen.
+Prayers, cooldowns, poison and what enemies do keep their time.
+
+- It counts for what is cast after the change. What is running keeps its time.
+- A longer Tempest Shield takes as many hits as a normal one.
+- A player's own game works out how far the shield and the spirit are without our number. So they
+  look new until the last stretch, and the spirit's icon can run out before the spirit does.
+- When a player joins again, the game cuts what is left of an enchant to its normal time.
+- The log says it once for each spell: `GE_Vengeance_C of 45 seconds now lasts 90`.
+
 Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
 and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game
 reads that one from the world itself. A Hard world has its own normal values (enemies 2,
@@ -134,7 +147,7 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.8.0 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.9.0 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -154,6 +167,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
+- 0.9.0: longer spell buffs. Against the game's own code, without a player; not yet cast by one.
 - 0.8.0: longer food, drink and potion buffs. With a real player on: at 5, a food buff of 600
   seconds started at 3000 on their screen. Drinks and potions use the same function; not tried.
 - 0.7.0: players. On a server with nobody on: the empty list, a ban loaded by the game and lifted,

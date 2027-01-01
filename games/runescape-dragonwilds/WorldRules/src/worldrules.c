@@ -60,6 +60,13 @@
  * to the length of that moment, and leaves a potion's as it was saved. So while a file cannot be
  * read, somebody who joins can lose extra time of a food, and nothing else.
  *
+ * SPELLS. "Buffs.SpellDurationScale=2" does that for the spells named in `spell`, and for nothing
+ * else: poison, cooldowns, prayers and what enemies do go through the same code. They end in three
+ * ways, and each has a switch of its own. An effect with a length gets it as it is added. The
+ * Tempest Shield and the Fire Spirit run on a timer in game hours, which gets longer, and their
+ * start moves with it, because each player's game counts the normal length from there: they look
+ * new until the last stretch. A weapon enchant has a time limit. What runs already keeps its time.
+ *
  * PLAYERS. MAISERVER_DW_PLAYERS_DIR=.maiserver-players names a folder for a control panel: who is
  * on and who is banned in `status`, orders in `requests`, answers in `results`. It uses what the
  * game keeps for its own admin screen, so a ban is the game's ban, in its own file. See `players`.
@@ -88,7 +95,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.8.0"
+#define VERSION "0.9.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -181,16 +188,20 @@ static int reach_unknown; /* the file could not be read at the start, or its lin
 #define BUFFS "Buffs.FoodDurationScale"
 static float buffs = 1; /* how many times longer food, drink and potion buffs last */
 
+#define SPELLS "Buffs.SpellDurationScale"
+static float spells = 1; /* how many times longer the spells in `spell` last */
+
 /* Game builds it was tested on, told apart by the size of their symbol file. */
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
 /* From F_PROPS on they are for changing rules live only; then three for the
  * players' screens, one for the count, four for their menus, five for the reach,
- * the players', and one for the buffs. */
+ * the players', one for the buffs, and thirteen for the spells. */
 enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, F_SPREAD, F_SINGLE, F_STABILITY, F_STABILITY_TICK, F_UPDATE,
        F_GAME, F_SUBSYSTEM, F_MATCHER, F_LOGIN, F_BANNED, F_BY_NAME, F_KICK, F_BAN, F_UNBAN, F_ID_TEXT, F_FREE,
-       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_TEXT, F_NOTICE, F_BUFF, N_FUNCS };
+       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_TEXT, F_NOTICE, F_BUFF,
+       F_EFFECT, F_ADD, F_SET_DATA, F_DIRTY, F_LEFT, F_SHIELD, F_SHIELD_HIT, F_SPIRIT, F_GAME_TIME, F_SPAN, F_IMBUE, F_ENCHANT, F_DATA, N_FUNCS };
 #define USER "TSharedRef<FOnlineUser const, (ESPMode)1>"
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
@@ -232,6 +243,19 @@ static const char *const func[N_FUNCS] = {
     "FText::FromString(FString&&)",
     "ADominionPlayerController::Client_DisplayTextNotification(FGameplayTag const&, FText const&)",
     "UConsumableItemData::GetDuration(AActor const*, FGameplayTagContainer const&) const",
+    "UDominionGameplayEffectsComponent::ApplyGameplayEffect(AActor*, UObject*, FDominionGameplayEffectHandle const&, bool)",
+    "UDominionGameplayEffect::Add()",
+    "UDominionGameplayEffect::SetInstancedData(FDominionGameplayEffectInstancedData const&)",
+    "UEPushModelPrivate::MarkPropertyDirty(UObject const*, UEPushModelPrivate::FNetPushObjectId, int)",
+    "UDominionGameplayEffect::GetRemainingTime() const",
+    "UTempestShieldGameplayEffectInstance::StartOrRefreshEffect()",
+    "UTempestShieldGameplayEffectInstance::ReduceShieldHealth(float)",
+    "UFireSpiritGameplayEffectInstance::StartOrRefreshEffect()",
+    "UInGameTimeFunctionLibrary::GetInGameTime(UObject const*)",
+    "FDuration::ToTimespan() const",
+    "UHeldEquipmentItem::ImbueHeldEquipmentEffect(UHeldEquipmentEffectData const*, ADominionPlayerController const*)",
+    "UHeldEquipmentItem::SetHeldEquipmentEffect(EHeldEquipmentEffectCategory, UHeldEquipmentEffectData const*, TOptional<float>)",
+    "UDominionGameplayEffect::GetData() const",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -329,6 +353,8 @@ static void read_rules(const char *s)
             reach_line = 1;
         } else if (name == sizeof BUFFS - 1 && !memcmp(s, BUFFS, name) && (own || (end != num && !*end && f >= 0.1f && f <= 100))) {
             buffs = own ? 1 : f;
+        } else if (name == sizeof SPELLS - 1 && !memcmp(s, SPELLS, name) && (own || (end != num && !*end && f >= 0.1f && f <= 100))) {
+            spells = own ? 1 : f;
         } else if (k < N_KNOWN) {
             n_rules += !own - asked[k];
             asked[k] = !own;
@@ -401,7 +427,7 @@ static void use_rules(int readable)
     float had = reach;
     memset(asked, 0, sizeof asked);
     n_rules = 0;
-    buffs = 1;
+    buffs = spells = 1;
     reach = 1;
     reach_line = 0;
     if (env) read_rules(env);
@@ -580,6 +606,103 @@ static void use_buffs(void)
     else SAY("skipped " BUFFS ": it does not work on this game build\n");
 }
 
+/* What SPELLS covers: effects with a length, by the name of their class; what is put on a weapon, by
+ * the name of its data; and the two with a timer of their own. */
+enum { S_EFFECT = 3, S_ENCHANT = 8, S_SHIELD = S_ENCHANT, S_SPIRIT, N_SPELLS };
+static const char *const spell[N_SPELLS] = {
+    "GE_Vengeance_C", "GE_ShadowVeil_C", "GE_DetectOreAlt_C",
+    "HEED_EnchantWeaponAir", "HEED_EnchantWeaponEarth", "HEED_EnchantWeaponFire", "HEED_EnchantWeaponWater", "HEED_CorruptionArrows",
+    "Tempest Shield", "Fire Spirit",
+};
+static char can_spell[N_SPELLS], said_spell[N_SPELLS];
+
+/* Which of spell[from] to spell[to - 1] this object is, or -1. */
+static int which_spell(const char *object, int from, int to)
+{
+    static uint32_t tag[S_ENCHANT][2];
+    for (int i = from; i < to; i++) {
+        if (!tag[i][0]) { /* the game learns a name when it loads the thing, so it may come later */
+            uint16_t wide[64];
+            int k = 0;
+            do wide[k] = (unsigned char)spell[i][k]; while (spell[i][k++]);
+            ((void (*)(uint32_t *, const uint16_t *, int))found[F_FNAME].at)(tag[i], wide, 0);
+        }
+        if (tag[i][0] && !memcmp(object + offsetof(struct object, name), tag[i], sizeof tag[i])) return i;
+    }
+    return -1;
+}
+
+static void say_spell(int i, double normal, const char *unit)
+{
+    if (!said_spell[i]) SAY("%s of %g %s now lasts %g\n", spell[i], normal, unit, normal * spells);
+    said_spell[i] = 1;
+}
+
+/* Runs in place of UDominionGameplayEffect::Add() for each effect that is applied. The data class is at
+ * +0x68, the kind at +0x70 (2: it has a length), the seconds at +0x74, its start at +0x12c (-1: none yet). */
+static _Bool effect_added(char *effect)
+{
+    _Bool (*add)(char *) = (void *)found[F_ADD].at;
+    void (*dirty)(char *, uint64_t, int) = (void *)found[F_DIRTY].at;
+    const char *data = *(char **)(effect + 0x68);
+    float *seconds = (float *)(effect + 0x74), normal = *seconds;
+    if (spells == 1 || effect[0x70] != 2 || !data || *(float *)(effect + 0x12c) >= 0 || !(normal > 0)) return add(effect);
+    int i = which_spell(data, 0, S_EFFECT);
+    if (i < 0) return add(effect);
+    say_spell(i, normal, "seconds");
+    *seconds = normal * spells;
+    dirty(effect, *(uint64_t *)(effect + 0x30), 3); /* as SetInstancedData() does: players get it */
+    if (add(effect)) return 1;
+    *seconds = normal; /* it was refused, and may be tried again */
+    return 0;
+}
+
+/* Runs in place of FDuration::ToTimespan() for the timers of the shield and the spirit, and for what a
+ * hit takes off the shield: that is a share of its length, so a longer shield takes as many hits. */
+static int64_t spell_span(const void *length)
+{
+    return (int64_t)((double)((int64_t (*)(const void *))found[F_SPAN].at)(length) * spells);
+}
+
+/* The start to write down for one of these two: now, and the extra time. `at` is where its data keeps
+ * the length. 0 would say that it is not on. */
+static int64_t later(int i, const char *effect, int at)
+{
+    int64_t now = ((int64_t (*)(const char *))found[F_GAME_TIME].at)(effect);
+    const char *data = spells == 1 || !now ? 0 : ((const char *(*)(const char *))found[F_DATA].at)(effect);
+    if (!data) return now;
+    double length = (double)((int64_t (*)(const void *))found[F_SPAN].at)(data + at);
+    say_spell(i, length / 36e9, "game hours");
+    now += (int64_t)(length * (spells - 1));
+    return now ? now : 1;
+}
+
+/* Run in place of UInGameTimeFunctionLibrary::GetInGameTime() as the two start. */
+static int64_t shield_start(const char *effect) { return later(S_SHIELD, effect, 0x1b4); }
+static int64_t spirit_start(const char *effect) { return later(S_SPIRIT, effect, 0x1c0); }
+
+struct limit { float seconds; _Bool is; }; /* TOptional<float> */
+
+/* Runs in place of SetHeldEquipmentEffect() when something with a time limit is put on a weapon. */
+static void enchanted(void *item, int category, const char *data, struct limit *limit)
+{
+    int i = spells == 1 || !limit->is ? -1 : which_spell(data, S_EFFECT, S_ENCHANT);
+    if (i >= 0) {
+        say_spell(i, limit->seconds, "seconds");
+        limit->seconds *= spells;
+    }
+    ((void (*)(void *, int, const char *, void *))found[F_ENCHANT].at)(item, category, data, limit);
+}
+
+static void use_spells(void)
+{
+    int n = 0;
+    memset(said_spell, 0, sizeof said_spell);
+    for (int i = 0; i < N_SPELLS; i++) n += can_spell[i];
+    if (n) SAY("applied: " SPELLS " = %g\n", (double)spells);
+    for (int i = 0; i < N_SPELLS; i++) if (!can_spell[i]) SAY("skipped " SPELLS " for %s: it does not work on this game build\n", spell[i]);
+}
+
 /* Is it a rule that a menu shows? F_BUILDINGS, F_RECIPES or 0. */
 static int menu_of(int rule)
 {
@@ -618,7 +741,7 @@ static void tick(void *engine)
             const char *err = read_file(); /* until it can be read, the rules stay as they are */
             if (err && err != told) SAY("the rules file %s, nothing changed\n", told = err);
             if (!err) {
-                float had[N_KNOWN], had_reach = reach, had_buffs = buffs;
+                float had[N_KNOWN], had_reach = reach, had_buffs = buffs, had_spells = spells;
                 int had_unknown = reach_unknown;
                 char had_asked[N_KNOWN];
                 int differs = 0, menus[2] = { 0, 0 };
@@ -638,6 +761,7 @@ static void tick(void *engine)
                 }
                 if (reach != had_reach || reach_unknown != had_unknown) use_reach();
                 if (buffs != had_buffs) use_buffs();
+                if (spells != had_spells) use_spells();
                 if (differs && alive(&current)) {
                     SAY("the rules file changed\n");
                     ((void (*)(char *))found[F_COPY].at)(current.at);
@@ -951,6 +1075,71 @@ static void install_buffs(const struct image *im)
         can_buff = poke(at, jump, sizeof jump);
     }
     if (buffs != 1) use_buffs();
+}
+
+/* The one call from `in` to `to`, if these bytes stand before and after it. */
+static unsigned char *call_between(int in, int to, const void *before, size_t n, const void *after, size_t m)
+{
+    unsigned char *call = only_call(in, to);
+    if (!call || call < (unsigned char *)found[in].at + n || call + 5 + m > (unsigned char *)found[in].end) return 0;
+    return !memcmp(call - n, before, n) && !memcmp(call + 5, after, m) ? call : 0;
+}
+
+/* Each way a spell ends on its own: one that a game update moved leaves the others working. */
+static void install_spells(const struct image *im)
+{
+#define BYTES(s) s, sizeof s - 1
+    int ok = in_code(F_SPAN, im, 64) && in_code(F_GAME_TIME, im, 64) && in_code(F_DATA, im, 256) && in_code(F_SHIELD_HIT, im, 8192) && only_call(F_SHIELD_HIT, F_DATA);
+
+    /* Effects with a length. Add: pushes; sub rsp,0x40; mov rbx,rdi; mov r14,[rdi+0x68]. What is left:
+     * movzx ecx,[rsi+0x70]; cmp ecx,2 .. movss xmm0,[rsi+0x12c]; xorps; ucomiss; jb; addss xmm0,[rsi+0x74].
+     * SetInstancedData: .. add rdi,0x70; call; mov rsi,[rbx+0x30]; mov rdi,rbx; mov edx,3; pop rbx; jmp dirty */
+    static const char add[] = "\x55\x41\x57\x41\x56\x41\x54\x53\x48\x83\xec\x40\x48\x89\xfb\x4c\x8b\x77\x68";
+    static const char kind[] = "\x0f\xb6\x4e\x70\x83\xf9\x02";
+    static const char left[] = "\xf3\x0f\x10\x86\x2c\x01\0\0\x0f\x57\xc9\x0f\x2e\xc1\x72\xda\xf3\x0f\x58\x46\x74";
+    static const char set1[] = "\x53\x48\x89\xfb\x48\x83\xc7\x70\xe8", set2[] = "\x48\x8b\x73\x30\x48\x89\xdf\xba\x03\0\0\0\x5b\xe9";
+    if (in_code(F_EFFECT, im, 16384) && in_code(F_ADD, im, 8192) && in_code(F_SET_DATA, im, 64) && in_code(F_DIRTY, im, 4096) && in_code(F_LEFT, im, 4096)) {
+        const unsigned char *a = (void *)found[F_ADD].at, *s = (void *)found[F_SET_DATA].at, *l = (void *)found[F_LEFT].at;
+        int32_t rel = 0;
+        if (found[F_SET_DATA].end - found[F_SET_DATA].at >= 31) memcpy(&rel, s + 27, 4);
+        unsigned char *call = call_between(F_EFFECT, F_ADD, BYTES("\x4c\x89\xf7"), BYTES("\x84\xc0"));
+        if (call && rel && !memcmp(a, add, sizeof add - 1) && !memcmp(s, set1, sizeof set1 - 1) && !memcmp(s + 13, set2, sizeof set2 - 1) &&
+            (uintptr_t)(s + 31) + (intptr_t)rel == found[F_DIRTY].at && found[F_LEFT].end - found[F_LEFT].at > 0x45 &&
+            !memcmp(l + 0x11, kind, sizeof kind - 1) && !memcmp(l + 0x30, left, sizeof left - 1) && point_at_stub(call, 7))
+            memset(can_spell, 1, S_EFFECT);
+    }
+
+    /* The shield and the spirit: mov rdi,rbx; call GetInGameTime; mov [rbx+start],rax   and
+     * add r14 or r15,length; mov rdi,it; call ToTimespan; mov [rsp+0x18],rax (after a hit: movss xmm1,[rsp+4]) */
+    if (ok && in_code(F_SHIELD, im, 8192)) {
+        unsigned char *begin = call_between(F_SHIELD, F_GAME_TIME, BYTES("\x48\x89\xdf"), BYTES("\x48\x89\x83\xe8\x01\0\0"));
+        unsigned char *timer = call_between(F_SHIELD, F_SPAN, BYTES("\x49\x81\xc6\xb4\x01\0\0\x4c\x89\xf7"), BYTES("\x48\x89\x44\x24\x18"));
+        unsigned char *hit = call_between(F_SHIELD_HIT, F_SPAN, BYTES("\x49\x81\xc7\xb4\x01\0\0\x4c\x89\xff"), BYTES("\xf3\x0f\x10\x4c\x24\x04"));
+        can_spell[S_SHIELD] = begin && timer && hit && point_at_stub(hit, 8) && point_at_stub(timer, 8) && point_at_stub(begin, 9);
+    }
+    if (ok && in_code(F_SPIRIT, im, 8192)) {
+        unsigned char *begin = call_between(F_SPIRIT, F_GAME_TIME, BYTES("\x48\x89\xdf"), BYTES("\x48\x89\x83\xd8\x01\0\0"));
+        unsigned char *timer = call_between(F_SPIRIT, F_SPAN, BYTES("\x49\x81\xc7\xc0\x01\0\0\x4c\x89\xff"), BYTES("\x48\x89\x44\x24\x18"));
+        can_spell[S_SPIRIT] = begin && timer && point_at_stub(timer, 8) && point_at_stub(begin, 10);
+    }
+
+    /* The first of two calls, the one with a limit: cmp byte [rbx+0x62],0; je; movss xmm0,[rbx+0x64]; xorps;
+     * ucomiss; jbe; movss [rsp+8],xmm0; mov byte [rsp+0xc],1; movzx esi,al; lea rcx,[rsp+8]; mov rdi,r14;
+     * mov rdx,rbx; call */
+    static const char limit[] = "\x80\x7b\x62\0\x74\x44\xf3\x0f\x10\x43\x64\x0f\x57\xc9\x0f\x2e\xc1\x76\x37\xf3\x0f\x11\x44\x24\x08"
+                                "\xc6\x44\x24\x0c\x01\x0f\xb6\xf0\x48\x8d\x4c\x24\x08\x4c\x89\xf7\x48\x89\xda\xe8";
+    if (in_code(F_IMBUE, im, 4096) && in_code(F_ENCHANT, im, 16384)) {
+        unsigned char *p = (void *)found[F_IMBUE].at, *end = (void *)found[F_IMBUE].end;
+        unsigned char *m = memmem(p, (size_t)(end - p), limit, sizeof limit - 1);
+        int32_t rel;
+        if (m && m + sizeof limit + 3 <= end) {
+            unsigned char *call = m + sizeof limit - 2;
+            memcpy(&rel, call + 1, 4);
+            if ((uintptr_t)(call + 5) + (intptr_t)rel == found[F_ENCHANT].at && point_at_stub(call, 11)) memset(can_spell + S_EFFECT, 1, S_ENCHANT - S_EFFECT);
+        }
+    }
+#undef BYTES
+    if (spells != 1) use_spells();
 }
 
 /* ---- players ----
@@ -1514,10 +1703,16 @@ static const char *install(const char *sym)
     write_loss_stub(4, 1);
     write_loss_stub(5, 2);
     write_stub(6, (uintptr_t)buff_length);
+    write_stub(7, (uintptr_t)effect_added);
+    write_stub(8, (uintptr_t)spell_span);
+    write_stub(9, (uintptr_t)shield_start);
+    write_stub(10, (uintptr_t)spirit_start);
+    write_stub(11, (uintptr_t)enchanted);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     install_reach(&im);
     install_buffs(&im);
+    install_spells(&im);
     not_live = *file || *status || *folder ? install_live(&im) : "there is no rules file to watch";
     can_players = *folder && !not_live && install_players(&im);
     if (*folder && !can_players) SAY("note: the player list, kicks and bans do not work on this game build\n");
@@ -1580,7 +1775,7 @@ __attribute__((constructor)) static void start(void)
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = bad && *file; /* keep trying */
     use_rules(!bad);
-    if (!n_rules && reach == 1 && buffs == 1 && !reach_unknown && !*file && !*status && !*folder) return; /* changes nothing until asked */
+    if (!n_rules && reach == 1 && buffs == 1 && spells == 1 && !reach_unknown && !*file && !*status && !*folder) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
     if (err) {
