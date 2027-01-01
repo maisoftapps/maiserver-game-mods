@@ -116,7 +116,10 @@ follow within seconds.
 **Food and potion buffs** is ours too: `Buffs.FoodDurationScale=2`, from 0.1 to 100, makes the
 buffs of food, drinks and potions last twice as long. Spells are not included.
 
-- It counts for what is eaten or drunk after the change. What is running keeps its time.
+- It counts for what is eaten or drunk after the change. What is running keeps its time
+  until the player joins again. The game then cuts the time left of food and drink to the length
+  that counts at that moment. A potion keeps what it had left, also after you lower the number or
+  remove the library, and its slot stays taken until it runs out.
 - The game takes the same food again, or another one when every slot is full, only once a buff
   has nearly run out. Longer buffs mean a longer wait.
 - A player's own game works out the full length of the bar without our number, so the bar may
@@ -140,7 +143,7 @@ The log says what happened:
 
 It writes nothing to the save itself, and to disk only the status file and the players folder, if
 you named them. Bans and admins stay as they are: they are the game's own.
-What players do under a rule stays: XP, items, buildings (within the normal reach), and the game's own note that a
+What players do under a rule stays: XP, items, buildings (within the normal reach), the time left of a potion, and the game's own note that a
 character has seen building unlocked. Start without it and the world has its
 normal rules again. If a game update changes something it relies on, it says
 `disabled` with the reason and the server runs as if it were not there, but for a building

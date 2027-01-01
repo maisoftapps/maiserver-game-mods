@@ -13,7 +13,8 @@
  *
  * The file holds one rule per line, "Difficulty.Player.InventoryCarryCapacityScale=10".
  * Saving it changes the running world within seconds. Players install nothing.
- * Nothing is written to the save, so a start without this library is a normal start.
+ * Nothing is written to the save, so a start without this library is a normal start, but for a
+ * potion somebody drank while BUFFS below was on.
  *
  * COUNT. MAISERVER_DW_STATUS_FILE=WorldRules.status.json names a file that says how many
  * players are connected, {"players":2}, by the game's own count. It is there only while
@@ -55,7 +56,9 @@
  *
  * BUFFS. "Buffs.FoodDurationScale=2" is ours too. How long the buff of a food, drink or potion lasts
  * comes from one function of the game, which goes through `buff_length`. What is already running
- * keeps its time. Nothing lasts beyond it, so a file that cannot be read needs no care here.
+ * keeps its time until the player joins again: the game then cuts the time left of food and drink
+ * to the length of that moment, and leaves a potion's as it was saved. So while a file cannot be
+ * read, somebody who joins can lose extra time of a food, and nothing else.
  *
  * PLAYERS. MAISERVER_DW_PLAYERS_DIR=.maiserver-players names a folder for a control panel: who is
  * on and who is banned in `status`, orders in `requests`, answers in `results`. It uses what the
