@@ -130,6 +130,7 @@ buffs of food, drinks and potions last twice as long. Spells have a rule of thei
 last twice as long, and nothing else: Vengeance, Shadow Veil, Detect Ore, Tempest Shield, Fire
 Spirit, Corruption Arrows, and the air, water, earth and fire weapon enchants. Windstep ends with a
 jump or a landing and Hunter's Sense when the player stands up, so there is no time to lengthen.
+Surge and Phase Dash are timed by each player's own game, so a server cannot change them.
 Prayers, cooldowns, poison and what enemies do keep their time.
 
 - It counts for what is cast after the change. What is running keeps its time.
@@ -167,7 +168,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
-- 0.9.0: longer spell buffs. Against the game's own code, without a player; not yet cast by one.
+- 0.9.0: longer spell buffs. Seen with players on: Tempest Shield and the fire enchant. The other spells have not been cast yet.
 - 0.8.0: longer food, drink and potion buffs. With a real player on: at 5, a food buff of 600
   seconds started at 3000 on their screen. Drinks and potions use the same function; not tried.
 - 0.7.0: players. On a server with nobody on: the empty list, a ban loaded by the game and lifted,
