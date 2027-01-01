@@ -614,7 +614,8 @@ static const char *const spell[N_SPELLS] = {
     "HEED_EnchantWeaponAir", "HEED_EnchantWeaponEarth", "HEED_EnchantWeaponFire", "HEED_EnchantWeaponWater", "HEED_CorruptionArrows",
     "Tempest Shield", "Fire Spirit",
 };
-static char can_spell[N_SPELLS], said_spell[N_SPELLS];
+static char can_spell[N_SPELLS];
+static float said_spell[N_SPELLS][2]; /* normal lengths in the log since the last change; the shield has two */
 
 /* Which of spell[from] to spell[to - 1] this object is, or -1. */
 static int which_spell(const char *object, int from, int to)
@@ -634,8 +635,10 @@ static int which_spell(const char *object, int from, int to)
 
 static void say_spell(int i, double normal, const char *unit)
 {
-    if (!said_spell[i]) SAY("%s of %g %s now lasts %g\n", spell[i], normal, unit, normal * spells);
-    said_spell[i] = 1;
+    int k = said_spell[i][0] != 0;
+    if (said_spell[i][0] == (float)normal || said_spell[i][1] != 0) return;
+    said_spell[i][k] = (float)normal;
+    SAY("%s of %g %s now lasts %g\n", spell[i], normal, unit, normal * spells);
 }
 
 /* Runs in place of UDominionGameplayEffect::Add() for each effect that is applied. The data class is at
@@ -657,12 +660,37 @@ static _Bool effect_added(char *effect)
     return 0;
 }
 
-/* Runs in place of FDuration::ToTimespan() for the timers of the shield and the spirit, and for what a
- * hit takes off the shield: that is a share of its length, so a longer shield takes as many hits. */
-static int64_t spell_span(const void *length)
+static double span(const void *length) { return (double)((int64_t (*)(const void *))found[F_SPAN].at)(length); }
+
+/* Runs in place of FDuration::ToTimespan() for the timers of the shield and the spirit. */
+static int64_t spell_span(const void *length) { return (int64_t)(span(length) * spells); }
+
+/* What a hit takes off a shield is a share of its length, so a longer one takes as many hits. That is
+ * the length it was cast with: the rule can have changed since. */
+static struct { struct held who; float times; } shields[N_PLAYERS];
+static float hit_times = 1;
+
+static void shield_begins(char *effect)
 {
-    return (int64_t)((double)((int64_t (*)(const void *))found[F_SPAN].at)(length) * spells);
+    int k = -1;
+    for (int i = 0; i < N_PLAYERS; i++) {
+        if (shields[i].who.at == effect) shields[i].who.at = 0; /* an older one that was here */
+        if (k < 0 && !alive(&shields[i].who)) k = i;
+    }
+    if (k < 0) return;
+    hold(&shields[k].who, effect);
+    shields[k].times = spells;
 }
+
+/* Runs in place of UDominionGameplayEffect::GetData() in ReduceShieldHealth(), just before `hit_span`. */
+static const char *shield_hit(const char *effect)
+{
+    hit_times = spells;
+    for (int i = 0; i < N_PLAYERS; i++) if (shields[i].who.at == effect) hit_times = shields[i].times;
+    return ((const char *(*)(const char *))found[F_DATA].at)(effect);
+}
+
+static int64_t hit_span(const void *length) { return (int64_t)(span(length) * hit_times); }
 
 /* The start to write down for one of these two: now, and the extra time. `at` is where its data keeps
  * the length. 0 would say that it is not on. */
@@ -671,14 +699,18 @@ static int64_t later(int i, const char *effect, int at)
     int64_t now = ((int64_t (*)(const char *))found[F_GAME_TIME].at)(effect);
     const char *data = spells == 1 || !now ? 0 : ((const char *(*)(const char *))found[F_DATA].at)(effect);
     if (!data) return now;
-    double length = (double)((int64_t (*)(const void *))found[F_SPAN].at)(data + at);
+    double length = span(data + at);
     say_spell(i, length / 36e9, "game hours");
     now += (int64_t)(length * (spells - 1));
     return now ? now : 1;
 }
 
 /* Run in place of UInGameTimeFunctionLibrary::GetInGameTime() as the two start. */
-static int64_t shield_start(const char *effect) { return later(S_SHIELD, effect, 0x1b4); }
+static int64_t shield_start(char *effect)
+{
+    shield_begins(effect);
+    return later(S_SHIELD, effect, 0x1b4);
+}
 static int64_t spirit_start(const char *effect) { return later(S_SPIRIT, effect, 0x1c0); }
 
 struct limit { float seconds; _Bool is; }; /* TOptional<float> */
@@ -1115,7 +1147,8 @@ static void install_spells(const struct image *im)
         unsigned char *begin = call_between(F_SHIELD, F_GAME_TIME, BYTES("\x48\x89\xdf"), BYTES("\x48\x89\x83\xe8\x01\0\0"));
         unsigned char *timer = call_between(F_SHIELD, F_SPAN, BYTES("\x49\x81\xc6\xb4\x01\0\0\x4c\x89\xf7"), BYTES("\x48\x89\x44\x24\x18"));
         unsigned char *hit = call_between(F_SHIELD_HIT, F_SPAN, BYTES("\x49\x81\xc7\xb4\x01\0\0\x4c\x89\xff"), BYTES("\xf3\x0f\x10\x4c\x24\x04"));
-        can_spell[S_SHIELD] = begin && timer && hit && point_at_stub(hit, 8) && point_at_stub(timer, 8) && point_at_stub(begin, 9);
+        unsigned char *get = only_call(F_SHIELD_HIT, F_DATA); /* `ok` says there is one */
+        can_spell[S_SHIELD] = begin && timer && hit && point_at_stub(get, 12) && point_at_stub(hit, 13) && point_at_stub(timer, 8) && point_at_stub(begin, 9);
     }
     if (ok && in_code(F_SPIRIT, im, 8192)) {
         unsigned char *begin = call_between(F_SPIRIT, F_GAME_TIME, BYTES("\x48\x89\xdf"), BYTES("\x48\x89\x83\xd8\x01\0\0"));
@@ -1708,6 +1741,8 @@ static const char *install(const char *sym)
     write_stub(9, (uintptr_t)shield_start);
     write_stub(10, (uintptr_t)spirit_start);
     write_stub(11, (uintptr_t)enchanted);
+    write_stub(12, (uintptr_t)shield_hit);
+    write_stub(13, (uintptr_t)hit_span);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     install_reach(&im);
