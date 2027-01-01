@@ -137,7 +137,7 @@ Prayers, cooldowns, poison and what enemies do keep their time.
 - A player's own game works out how far the shield and the spirit are without our number. So they
   look new until the last stretch, and the spirit's icon can run out before the spirit does.
 - When a player joins again, the game cuts what is left of an enchant to its normal time.
-- The log says it once for each spell: `GE_Vengeance_C of 45 seconds now lasts 90`.
+- The log says it once for each spell and length: `GE_Vengeance_C of 45 seconds now lasts 90`.
 
 Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
 and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game
