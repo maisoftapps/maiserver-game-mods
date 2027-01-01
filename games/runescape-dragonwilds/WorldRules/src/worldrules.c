@@ -53,6 +53,10 @@
  * not know the reach, or cannot give it because a game update moved this code, the game's
  * strengths are frozen as they were saved. See `install_reach` and `freeze`.
  *
+ * BUFFS. "Buffs.FoodDurationScale=2" is ours too. How long the buff of a food, drink or potion lasts
+ * comes from one function of the game, which goes through `buff_length`. What is already running
+ * keeps its time. Nothing lasts beyond it, so a file that cannot be read needs no care here.
+ *
  * PLAYERS. MAISERVER_DW_PLAYERS_DIR=.maiserver-players names a folder for a control panel: who is
  * on and who is banned in `status`, orders in `requests`, answers in `results`. It uses what the
  * game keeps for its own admin screen, so a ban is the game's ban, in its own file. See `players`.
@@ -81,7 +85,7 @@
 
 #define EXE "/RSDragonwildsServer-Linux-Shipping"
 #define SAY(...) dprintf(2, "[maiServer.WorldRules] " __VA_ARGS__)
-#define VERSION "0.7.0"
+#define VERSION "0.8.0"
 #define GAME "RuneScape: Dragonwilds"
 
 /* One entry of the game's list: FGameplayTag (an 8-byte FName) and its value. */
@@ -170,16 +174,20 @@ static float reach = 1; /* how many times further a building carries; 1 is the g
 static int reach_line;  /* what we read of it: 1 a number or "default", -1 a line we cannot use, 0 nothing */
 static int reach_unknown; /* the file could not be read at the start, or its line not used */
 
+/* Not "maiServer.": versions before 0.8.0 take any such line they do not know for a broken reach. */
+#define BUFFS "Buffs.FoodDurationScale"
+static float buffs = 1; /* how many times longer food, drink and potion buffs last */
+
 /* Game builds it was tested on, told apart by the size of their symbol file. */
 static const uint32_t tested[] = { 12022226 /* 5.6.1-271820 */ };
 static uint32_t build;
 
 /* From F_PROPS on they are for changing rules live only; then three for the
- * players' screens, one for the count, four for their menus, five for the reach and the
- * rest for the players. */
+ * players' screens, one for the count, four for their menus, five for the reach,
+ * the players', and one for the buffs. */
 enum { F_COPY, F_APPLY, F_REALLOC, F_FNAME, N_NEEDED, F_PROPS = N_NEEDED, F_TICK, F_DEFER, F_BEGIN, F_BASE_BEGIN, F_WEIGH, F_COUNT, F_PROGRESS, F_BUILDINGS, F_RECIPES, F_BUILD_MODE, F_SPREAD, F_SINGLE, F_STABILITY, F_STABILITY_TICK, F_UPDATE,
        F_GAME, F_SUBSYSTEM, F_MATCHER, F_LOGIN, F_BANNED, F_BY_NAME, F_KICK, F_BAN, F_UNBAN, F_ID_TEXT, F_FREE,
-       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_TEXT, F_NOTICE, N_FUNCS };
+       F_RIGHTS, F_SET_RIGHTS, F_STATE, F_WORLD, F_CONTROLLER, F_TEXT, F_NOTICE, F_BUFF, N_FUNCS };
 #define USER "TSharedRef<FOnlineUser const, (ESPMode)1>"
 static const char *const func[N_FUNCS] = {
     "USurvivalDifficultyComponent::UpdateCustomSettingsFromWorldSettings()",
@@ -220,6 +228,7 @@ static const char *const func[N_FUNCS] = {
     "GetPlayerControllerFromNetId(UWorld*, FUniqueNetIdRepl const&)",
     "FText::FromString(FString&&)",
     "ADominionPlayerController::Client_DisplayTextNotification(FGameplayTag const&, FText const&)",
+    "UConsumableItemData::GetDuration(AActor const*, FGameplayTagContainer const&) const",
 };
 static struct { uintptr_t at, end; } found[N_FUNCS];
 
@@ -315,6 +324,8 @@ static void read_rules(const char *s)
         if (name == sizeof REACH - 1 && !memcmp(s, REACH, name) && (own || (end != num && !*end && f >= 1 && f <= 100))) {
             reach = own ? 1 : f;
             reach_line = 1;
+        } else if (name == sizeof BUFFS - 1 && !memcmp(s, BUFFS, name) && (own || (end != num && !*end && f >= 0.1f && f <= 100))) {
+            buffs = own ? 1 : f;
         } else if (k < N_KNOWN) {
             n_rules += !own - asked[k];
             asked[k] = !own;
@@ -387,6 +398,7 @@ static void use_rules(int readable)
     float had = reach;
     memset(asked, 0, sizeof asked);
     n_rules = 0;
+    buffs = 1;
     reach = 1;
     reach_line = 0;
     if (env) read_rules(env);
@@ -539,6 +551,32 @@ static void use_reach(void)
     SAY("applied: " REACH " = %g\n", (double)reach);
 }
 
+static int can_buff;
+static float lengths[16]; /* the normal lengths already in the log since the last change */
+static int n_lengths;
+
+/* Runs in place of UConsumableItemData::GetDuration(): the item's seconds (+0x2e0) times what the
+ * game itself makes of them for this player (slot 0x338), times ours. */
+static float buff_length(const char *item, const void *who, const void *tags)
+{
+    float normal = *(const float *)(item + 0x2e0) * (*(float (*const *const *)(const char *, const void *, const void *))item)[0x338 / 8](item, who, tags);
+    if (buffs == 1) return normal;
+    int i = 0;
+    while (i < n_lengths && lengths[i] != normal) i++;
+    if (i == n_lengths && i < (int)(sizeof lengths / sizeof *lengths)) {
+        lengths[n_lengths++] = normal;
+        SAY("a buff of %g seconds now lasts %g\n", (double)normal, (double)(normal * buffs));
+    }
+    return normal * buffs;
+}
+
+static void use_buffs(void)
+{
+    n_lengths = 0;
+    if (can_buff) SAY("applied: " BUFFS " = %g\n", (double)buffs);
+    else SAY("skipped " BUFFS ": it does not work on this game build\n");
+}
+
 /* Is it a rule that a menu shows? F_BUILDINGS, F_RECIPES or 0. */
 static int menu_of(int rule)
 {
@@ -577,7 +615,7 @@ static void tick(void *engine)
             const char *err = read_file(); /* until it can be read, the rules stay as they are */
             if (err && err != told) SAY("the rules file %s, nothing changed\n", told = err);
             if (!err) {
-                float had[N_KNOWN], had_reach = reach;
+                float had[N_KNOWN], had_reach = reach, had_buffs = buffs;
                 int had_unknown = reach_unknown;
                 char had_asked[N_KNOWN];
                 int differs = 0, menus[2] = { 0, 0 };
@@ -596,6 +634,7 @@ static void tick(void *engine)
                     menus[1] |= menu_of(i) == F_RECIPES;
                 }
                 if (reach != had_reach || reach_unknown != had_unknown) use_reach();
+                if (buffs != had_buffs) use_buffs();
                 if (differs && alive(&current)) {
                     SAY("the rules file changed\n");
                     ((void (*)(char *))found[F_COPY].at)(current.at);
@@ -893,6 +932,22 @@ static void install_reach(const struct image *im)
     }
     if (can_reach && reach > 1) SAY("applied: " REACH " = %g\n", (double)reach);
     freeze(reach_unknown || (reach > 1 && !can_reach));
+}
+
+/* At every start, before the game has threads. The whole function must be the one we know. */
+static void install_buffs(const struct image *im)
+{
+    /* push rax; movss xmm0,[rdi+0x2e0]; movss [rsp+4],xmm0; mov rax,[rdi]; call [rax+0x338];
+     * mulss xmm0,[rsp+4]; pop rax; ret */
+    static const unsigned char is[] = { 0x50, 0xf3, 0x0f, 0x10, 0x87, 0xe0, 0x02, 0, 0, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x04, 0x48, 0x8b, 0x07,
+                                        0xff, 0x90, 0x38, 0x03, 0, 0, 0xf3, 0x0f, 0x59, 0x44, 0x24, 0x04, 0x58, 0xc3 };
+    unsigned char *at = (void *)found[F_BUFF].at, jump[5] = { 0xe9 };
+    if (in_code(F_BUFF, im, 64) && found[F_BUFF].end - found[F_BUFF].at >= sizeof is && !memcmp(at, is, sizeof is)) {
+        int32_t rel = (int32_t)((intptr_t)(stubs + 6 * 16) - (intptr_t)(at + sizeof jump));
+        memcpy(jump + 1, &rel, 4);
+        can_buff = poke(at, jump, sizeof jump);
+    }
+    if (buffs != 1) use_buffs();
 }
 
 /* ---- players ----
@@ -1455,9 +1510,11 @@ static const char *install(const char *sym)
     reach_loss = (float *)(stubs + 4096); /* this page stays writable */
     write_loss_stub(4, 1);
     write_loss_stub(5, 2);
+    write_stub(6, (uintptr_t)buff_length);
     if (mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) return "not allowed to add code";
     if (!point_at_stub(call, 0)) return "not allowed to change code";
     install_reach(&im);
+    install_buffs(&im);
     not_live = *file || *status || *folder ? install_live(&im) : "there is no rules file to watch";
     can_players = *folder && !not_live && install_players(&im);
     if (*folder && !can_players) SAY("note: the player list, kicks and bans do not work on this game build\n");
@@ -1520,7 +1577,7 @@ __attribute__((constructor)) static void start(void)
     else if (*file && !seen.ino) SAY("no rules file yet: %s\n", file);
     changed = bad && *file; /* keep trying */
     use_rules(!bad);
-    if (!n_rules && reach == 1 && !reach_unknown && !*file && !*status && !*folder) return; /* changes nothing until asked */
+    if (!n_rules && reach == 1 && buffs == 1 && !reach_unknown && !*file && !*status && !*folder) return; /* changes nothing until asked */
     memcpy(path + len, ".sym", 5);
     const char *err = install(path);
     if (err) {

@@ -73,7 +73,7 @@ anybody, so never let players near it.
   minutes, while the server runs. The game never kicks the owner of the server, and the library does not ban them: `owner`.
 
 The range is the game's own, from its Custom world menu. "Normal" is the value in a
-Normal world. All names start with `Difficulty.`, apart from the one of our own below.
+Normal world. All names start with `Difficulty.`, apart from the two of our own below.
 
 | Rule | Range | Normal | What it does |
 |---|---|---|---|
@@ -113,6 +113,16 @@ follow within seconds.
   version of the library that fits. Build nothing until then: every new piece counts as fully supported, and can fall once the freeze is over. If
   it cannot freeze them either, the log says that buildings may fall.
 
+**Food and potion buffs** is ours too: `Buffs.FoodDurationScale=2`, from 0.1 to 100, makes the
+buffs of food, drinks and potions last twice as long. Spells are not included.
+
+- It counts for what is eaten or drunk after the change. What is running keeps its time.
+- The game takes the same food again, or another one when every slot is full, only once a buff
+  has nearly run out. Longer buffs mean a longer wait.
+- A player's own game works out the full length of the bar without our number, so the bar may
+  look full for longer.
+- The log says it once for each length: `a buff of 900 seconds now lasts 1800`.
+
 Not useful live, by the game's design: `AI.DisableAggressiveAI`, `Progression.AllSkillsMaxed`
 and `Player.NoBuildingStability`. `Environment.FriendlyFire` does nothing here: the game
 reads that one from the world itself. A Hard world has its own normal values (enemies 2,
@@ -121,7 +131,7 @@ one gravestone, hunger and thirst kill).
 The log says what happened:
 
 ```
-[maiServer.WorldRules] ready 0.7.0 on RuneScape: Dragonwilds 12022226
+[maiServer.WorldRules] ready 0.8.0 on RuneScape: Dragonwilds 12022226
 [maiServer.WorldRules] applied: Difficulty.Player.InventoryCarryCapacityScale = 10
 [maiServer.WorldRules] the rules file changed
 ```
@@ -141,6 +151,7 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
+- 0.8.0: longer food, drink and potion buffs. Not yet tried by a player.
 - 0.7.0: players. On a server with nobody on: the empty list, a ban loaded by the game and lifted,
   and orders for somebody who is not there. With a real player on: their row and rights; admin on
   and off at once, and kept when they rejoin; a kick (refused after 50 seconds, let in after two
