@@ -154,7 +154,8 @@ part for live changes is affected, it says `changes apply at the next start`.
 
 Game build 5.6.1-271820 (hotfix), 25 and 27 December 2026.
 
-- 0.8.0: longer food, drink and potion buffs. Not yet tried by a player.
+- 0.8.0: longer food, drink and potion buffs. With a real player on: at 5, a food buff of 600
+  seconds started at 3000 on their screen. Drinks and potions use the same function; not tried.
 - 0.7.0: players. On a server with nobody on: the empty list, a ban loaded by the game and lifted,
   and orders for somebody who is not there. With a real player on: their row and rights; admin on
   and off at once, and kept when they rejoin; a kick (refused after 50 seconds, let in after two
